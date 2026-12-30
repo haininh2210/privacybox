@@ -22,7 +22,8 @@ internal sealed class Vault : IDisposable
     private static readonly string SaltFile = Path.Combine(Folder, "salt.bin");
     private static readonly string Unfinished = Path.Combine(Folder, "unfinished"); // there while a new vault is being made
     private static readonly string Inside = Path.Combine(Folder, "open"); // junction to the disk's root
-    private static readonly string AccountKey = Path.Combine(Inside, "keys", "account.bin"), CheckFile = Path.Combine(Inside, "keys", "check.bin");
+    public static readonly string KeysFolder = Path.Combine(Inside, "keys");
+    private static readonly string AccountKey = Path.Combine(KeysFolder, "account.bin"), CheckFile = Path.Combine(KeysFolder, "check.bin");
     public static readonly string BoxFolder = Path.Combine(Inside, "box");
     private const string MaximumMegabytes = "262144"; // the file only grows as data is added
     private const uint WrongPassphrase = 0x80310027;
@@ -68,7 +69,7 @@ internal sealed class Vault : IDisposable
             Link();
             if (Directory.EnumerateFileSystemEntries(Inside).Any(e => Path.GetFileName(e) is not ("System Volume Information" or "$RECYCLE.BIN")))
                 throw new InvalidOperationException("Another program wrote to the new vault. Try again.");
-            new DirectoryInfo(Path.Combine(Inside, "keys")).Create(Access(withAccount: false));
+            new DirectoryInfo(KeysFolder).Create(Access(withAccount: false));
             new DirectoryInfo(BoxFolder).Create(Access(withAccount: true));
             var account = Convert.ToBase64String(RandomNumberGenerator.GetBytes(24)) + "aA1!";
             File.WriteAllText(AccountKey, account);
@@ -127,13 +128,13 @@ internal sealed class Vault : IDisposable
         WriteCheck(next);
     }
 
-    /// <summary>Locks and detaches the disk. Programs that still hold files lose them.</summary>
-    public void Close()
+    /// <summary>Locks and detaches the disk. Programs that still hold files lose them, at once or after three seconds of patience.</summary>
+    public void Close(bool atOnce = false)
     {
         if (_disk is null) return;
         try
         {
-            for (var i = 0; i < 10 && TryBitLocker("Lock", out _, ("ForceDismount", i == 9)) != 0; i++) Thread.Sleep(300);
+            for (var i = atOnce ? 9 : 0; i < 10 && TryBitLocker("Lock", out _, ("ForceDismount", i == 9)) != 0; i++) Thread.Sleep(300);
         }
         catch (Exception e) when (e is ManagementException or InvalidOperationException or COMException) { } // detaching below closes it in any case
         const int none = 0;

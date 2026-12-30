@@ -106,6 +106,8 @@ internal static class Setup
             Log("done: MakeFolders");
             SetUpSandbox();
             Log("done: SetUpSandbox");
+            AccessWatch.EnablePolicy();
+            Log("done: EnablePolicy");
             StartService();
             Log("done: StartService");
             MakeShortcuts();

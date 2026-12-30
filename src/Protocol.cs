@@ -14,7 +14,7 @@ internal sealed record AppState(string Id, string Name, string Exe, bool CannotH
 internal sealed record CopiedFile(string Path, long Size, DateTime Changed);
 
 /// <summary>Status is OK, CANCELLED or ERROR.</summary>
-internal sealed record Reply(string Status, string Message = "", AppState[]? Apps = null, bool Unlocked = false, bool Paused = false, int AutoPauseMinutes = 0, string WhenWindowsLocks = "", string Encrypted = "", CopiedFile[]? Copied = null, int Skipped = 0)
+internal sealed record Reply(string Status, string Message = "", AppState[]? Apps = null, bool Unlocked = false, bool Paused = false, int AutoPauseMinutes = 0, string WhenWindowsLocks = "", string WhenUacShows = "", int NewAlerts = 0, string GuardProblem = "", string NewestAlert = "", string Encrypted = "", CopiedFile[]? Copied = null, int Skipped = 0)
 {
     public static readonly Reply Ok = new("OK"), Cancelled = new("CANCELLED");
     public static Reply Error(string message) => new("ERROR", message);

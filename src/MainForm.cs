@@ -9,6 +9,7 @@ internal sealed class MainForm : Form
     private readonly ListView _apps = new() { View = View.Details, FullRowSelect = true, MultiSelect = false, HideSelection = false, Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, Font = new Font("Segoe UI", 11) };
     private readonly ImageList _icons = new() { ImageSize = new Size(32, 32), ColorDepth = ColorDepth.Depth32Bit };
     private readonly Label _status = new() { AutoSize = true, ForeColor = Color.DimGray, Margin = new Padding(2, 0, 0, 0) };
+    private readonly LinkLabel _alertLine = new() { AutoSize = true, Visible = false, LinkColor = Color.Firebrick, ActiveLinkColor = Color.Firebrick, VisitedLinkColor = Color.Firebrick, Margin = new Padding(2, 6, 0, 0) };
     private readonly Label _hint = new() { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, ForeColor = Color.DimGray, Font = new Font("Segoe UI", 11) };
     private readonly Button _unlock, _open, _add, _remove, _files, _pause, _lock, _settings, _setup;
     private readonly ContextMenuStrip _trayMenu = new();
@@ -18,7 +19,12 @@ internal sealed class MainForm : Form
     private readonly ContextMenuStrip _filesMenu = new(), _settingsMenu = new();
     private bool _installed, _busy, _quit, _paused, _unlocked, _hasVault;
     private int _autoPause;
-    private string _whenWindowsLocks = "";
+    private string _whenWindowsLocks = "", _whenUacShows = "";
+    private int _newAlerts;
+    private bool _balloonDue;
+    private string? _newestAlert;
+    private long _nextBalloon;
+    private AlertsForm? _alerts;
 
     public MainForm()
     {
@@ -51,13 +57,15 @@ internal sealed class MainForm : Form
         var side = new FlowLayoutPanel { Dock = DockStyle.Right, FlowDirection = FlowDirection.TopDown, WrapContents = false, Width = 190, Padding = new Padding(10, 8, 10, 8), BackColor = Color.FromArgb(246, 247, 249) };
         side.Controls.AddRange([_unlock, _open, _add, _remove, _files, _pause, _lock, _settings, _setup]);
         var top = new FlowLayoutPanel { Dock = DockStyle.Top, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Padding = new Padding(14, 12, 14, 10) };
-        top.Controls.AddRange([new Label { Text = "PrivacyBox", AutoSize = true, Font = new Font("Segoe UI Semibold", 16) }, _status]);
+        top.Controls.AddRange([new Label { Text = "PrivacyBox", AutoSize = true, Font = new Font("Segoe UI Semibold", 16) }, _status, _alertLine]);
+        _alertLine.LinkClicked += (_, _) => ShowAlerts();
         var center = new Panel { Dock = DockStyle.Fill, Padding = new Padding(14, 0, 8, 10) };
         center.Controls.AddRange([_apps, _hint]);
         Controls.AddRange([center, side, top]);
 
         _tray = new NotifyIcon { Icon = SystemIcons.Shield, Text = "PrivacyBox", Visible = true, ContextMenuStrip = _trayMenu };
         _tray.DoubleClick += (_, _) => BringBack();
+        _tray.BalloonTipClicked += (_, _) => ShowAlerts();
         _trayMenu.Items.Add("PrivacyBox");
         _trayMenu.Opening += (_, _) => FillTrayMenu();
 
@@ -123,14 +131,17 @@ internal sealed class MainForm : Form
             _hasVault = reply.Encrypted != "none";
             _autoPause = reply.AutoPauseMinutes;
             _whenWindowsLocks = reply.WhenWindowsLocks;
+            _whenUacShows = reply.WhenUacShows;
+            NoteAlerts(reply.NewAlerts, reply.NewestAlert);
             Show(reply.Apps ?? []);
         }
         _status.Text = !installed ? "Not installed. Click Install to start."
             : reply.Status != "OK" ? "The service is not responding yet."
             : !_hasVault ? "Create the vault to begin. You choose one password, and it opens everything here."
-            : _paused ? "Paused. Private apps are frozen and hidden."
+            : _paused ? (reply.Message.Length > 0 ? reply.Message : "Paused.") + " Private apps are frozen and hidden."
             : !_unlocked ? "Locked. Everything in the vault is encrypted."
             : (_autoPause == 0 ? "Unlocked until you pause or lock." : $"Unlocked. Pauses after {_autoPause} min without use.") + "\nDrop files or folders here to add them to the vault.";
+        if (reply.GuardProblem.Length > 0) _status.Text += "\nNot watching for other programs. See Settings > Self-check.";
         _hint.Text = !installed ? "" : !_hasVault ? "No vault yet" : _paused ? "Paused" : !_unlocked ? "Locked" : "No apps yet. Click Add app to choose an .exe file.";
         _apps.Visible = _unlocked && _known.Length > 0;
         _hint.Visible = !_apps.Visible;
@@ -208,6 +219,11 @@ internal sealed class MainForm : Form
         foreach (var (what, label) in new[] { (Options.Lock, "Lock everything"), (Options.Pause, "Only pause"), (Options.Nothing, "Do nothing") })
             locks.DropDownItems.Add(new ToolStripMenuItem(label, null, (_, _) => Send(new Request("when-windows-locks", what))) { Checked = what == _whenWindowsLocks });
         _settingsMenu.Items.Add(locks);
+        var asks = new ToolStripMenuItem("When Windows asks for administrator rights");
+        foreach (var (what, label) in new[] { (Options.Pause, "Pause"), (Options.Lock, "Lock everything"), (Options.Warn, "Only warn") })
+            asks.DropDownItems.Add(new ToolStripMenuItem(label, null, (_, _) => Send(new Request("when-uac-shows", what))) { Checked = what == _whenUacShows });
+        _settingsMenu.Items.Add(asks);
+        _settingsMenu.Items.Add("Alerts...", null, (_, _) => ShowAlerts());
         _settingsMenu.Items.Add("Change password...", null, (_, _) => Send(new Request("password"), "{0}"));
         _settingsMenu.Items.Add("Show Sandboxie password...", null, (_, _) => Send(new Request("sandbox-password")));
         _settingsMenu.Items.Add(new ToolStripSeparator());
@@ -215,6 +231,49 @@ internal sealed class MainForm : Form
         _settingsMenu.Items.Add("Update / repair", null, (_, _) => InstallOrUpdate());
         _settingsMenu.Show(_settings, new Point(0, _settings.Height));
     }
+
+    /// <summary>The red line, and a balloon for each newest alert, also when a program has marked it as seen: at most one every 30 seconds, a later one waits.</summary>
+    private void NoteAlerts(int count, string newestId)
+    {
+        var isNew = newestId.Length > 0 && newestId != _newestAlert && (_newestAlert is not null || count > 0);
+        _newestAlert = newestId;
+        if (isNew || count > _newAlerts)
+        {
+            _balloonDue = true;
+            _alerts?.Reload();
+        }
+        _newAlerts = count;
+        _alertLine.Visible = count > 0;
+        _alertLine.Text = count == 1 ? "1 new alert. Click to see it." : $"{count} new alerts. Click to see them.";
+        if (!_balloonDue || Environment.TickCount64 < _nextBalloon) return;
+        _balloonDue = false;
+        _nextBalloon = Environment.TickCount64 + 30_000;
+        var newest = AlertLog.Load().FirstOrDefault()?.Event;
+        var what = newest is null ? "There is a new alert" : AlertsForm.What(newest.Kind) + (newest.Program.Length > 0 ? ": " + AlertsForm.ProgramName(newest.Program) : "");
+        _tray.BalloonTipTitle = "PrivacyBox";
+        _tray.BalloonTipText = what + ".\nClick to see the alerts.";
+        _tray.BalloonTipIcon = ToolTipIcon.Warning;
+        _tray.ShowBalloonTip(10_000);
+    }
+
+    private void ShowAlerts()
+    {
+        BringBack();
+        if (_alerts is { } open)
+        {
+            open.Activate();
+            open.ShowNewest();
+            return;
+        }
+        using var window = new AlertsForm(SendForAlerts);
+        _alerts = window;
+        window.ShowDialog(this);
+        _alerts = null;
+    }
+
+    /// <summary>The alerts window shows errors itself, so that they appear on top of it.</summary>
+    private Task<Reply> SendForAlerts(Request request) =>
+        _busy ? Task.FromResult(Reply.Error("PrivacyBox is busy with something else. Try again in a moment.")) : SendAsync(request, "", tellError: false);
 
     private void ShowFilesMenu()
     {
@@ -244,7 +303,7 @@ internal sealed class MainForm : Form
 
     private async void Send(Request request, string done = "") => await SendAsync(request, done);
 
-    private async Task<Reply> SendAsync(Request request, string done)
+    private async Task<Reply> SendAsync(Request request, string done, bool tellError = true)
     {
         if (_busy) return Reply.Cancelled;
         _busy = true;
@@ -254,7 +313,7 @@ internal sealed class MainForm : Form
         var reply = await Task.Run(() => ServiceClient.Send(request));
         _busy = false;
         UseWaitCursor = false;
-        if (reply.Status == "ERROR") MessageBox.Show(this, reply.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        if (reply.Status == "ERROR" && tellError) MessageBox.Show(this, reply.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         else if (reply.Status == "OK" && done.Length > 0) MessageBox.Show(this, string.Format(done, reply.Message), Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
         RefreshList();
         return reply;
@@ -307,6 +366,7 @@ internal sealed class MainForm : Form
     {
         _trayMenu.Items.Clear();
         _trayMenu.Items.Add("Open PrivacyBox window", null, (_, _) => BringBack());
+        if (_newAlerts > 0) _trayMenu.Items.Add($"Alerts ({_newAlerts})...", null, (_, _) => ShowAlerts());
         _trayMenu.Items.Add(new ToolStripSeparator());
         if (_installed && !_unlocked) _trayMenu.Items.Add(!_hasVault ? "Create vault" : _paused ? "Resume" : "Unlock", null, (_, _) => Send(new Request("unlock")));
         if (_unlocked)

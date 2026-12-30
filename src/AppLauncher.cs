@@ -1,4 +1,5 @@
 // by_claude
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO.Pipes;
@@ -19,9 +20,16 @@ internal sealed class AppLauncher : IDisposable
     // The first sign-in is kept while the service runs: closing it would unload the account's registry under open apps.
     private SafeAccessTokenHandle? _signIn;
     private readonly Vault _vault = new();
+    private readonly ConcurrentQueue<GuardEvent> _noticed = new();
+    private readonly ElevationWatch _elevation;
+    private readonly AccessWatch _access;
+    private readonly HashSet<int> _audited = [];
+    private bool _guarding;
+    private DateTime _guardingSince;
+    private string _guardProblem = "", _pausedBecause = "";
     private bool _paused;
     private int _wrong;
-    private long _refuseUntil, _nextIdleCheck;
+    private long _refuseUntil, _nextIdleCheck, _nextAudit;
     private IntPtr _profile;
     // There from the password until Lock or Pause. While it is there, nothing asks for the password again.
     private SafeAccessTokenHandle? _unlocked;
@@ -33,13 +41,199 @@ internal sealed class AppLauncher : IDisposable
     private const uint PromptKilled = 99;
     private static readonly string Self = $"\"{Environment.ProcessPath}\"";
 
+    /// <summary>Set by the service: ends its wait for a request, so that Tick runs at once.</summary>
+    public Action Wake { get; set; } = () => { };
+    public bool HasNews => !_noticed.IsEmpty;
+
+    public AppLauncher()
+    {
+        _elevation = new ElevationWatch(Notice);
+        _access = new AccessWatch(Notice, _account);
+    }
+
+    /// <summary>From the detectors' own threads. Everything that changes state happens in Tick.</summary>
+    private void Notice(GuardEvent seen)
+    {
+        _noticed.Enqueue(seen);
+        if (Stops(seen)) CancelPrompt(); // an open question must not hold up the answer to this
+        Wake();
+    }
+
+    private static string ActionFor(GuardKind kind) => kind switch
+    {
+        GuardKind.UacPrompt or GuardKind.ApprovedElevation => Options.Load().WhenUacShows,
+        GuardKind.AlreadyElevated => Options.Warn,
+        _ => Options.Lock,
+    };
+
+    private static bool Stops(GuardEvent seen) => ActionFor(seen.Kind) != Options.Warn;
+
+    /// <summary>
+    /// Runs slow work, on files that other programs may hold up, while alarms and a locked screen are still acted on.
+    /// The work must not touch this object's state.
+    /// </summary>
+    private T Meanwhile<T>(Func<T> work, TimeSpan? limit = null)
+    {
+        var task = Task.Run(work);
+        var clock = Stopwatch.StartNew();
+        while (!((IAsyncResult)task).AsyncWaitHandle.WaitOne(250))
+        {
+            if (limit is { } most && clock.Elapsed > most) throw new IOException("Another program is blocking the file.");
+            ReactToNews();
+        }
+        return task.GetAwaiter().GetResult();
+    }
+
+    private void ReactToNews()
+    {
+        while (_noticed.TryDequeue(out var seen)) React(seen);
+        if (_signedOut || (_screenLocked && Options.Load().WhenWindowsLocks == Options.Lock)) Lock();
+    }
+
+    private void StartGuard()
+    {
+        if (_guarding) return;
+        _guarding = true;
+        _noticed.Clear();
+        _audited.Clear();
+        _guardingSince = DateTime.UtcNow;
+        // A detector that fails is no reason to keep the user out; the self-check then says that nobody is watching.
+        _guardProblem = Try(() => _access.VaultOpened(Vault.BoxFolder, Vault.KeysFolder)) + Try(_elevation.Start);
+    }
+
+    private static string Try(Action start)
+    {
+        try
+        {
+            start();
+            return "";
+        }
+        catch (Exception e) when (e is not OutOfMemoryException) { return e.Message + " "; }
+    }
+
+    /// <summary>To be called before the vault closes: the disk cannot go while somebody reads from it.</summary>
+    private void StopGuard()
+    {
+        if (!_guarding) return;
+        _guarding = false;
+        _elevation.Stop();
+        _access.VaultClosing();
+    }
+
+    private void CloseVault(bool atOnce = false)
+    {
+        StopGuard();
+        _vault.Close(atOnce);
+    }
+
+    private void React(GuardEvent seen)
+    {
+        if (seen.Time.ToUniversalTime() < _guardingSince) return; // left over from the time before the vault was last closed
+        if (seen.Program.Length > 0 && TrustedPrograms.Contains(seen.Program)) return;
+        var action = ActionFor(seen.Kind);
+        var did = "Warned only";
+        if (!_vault.IsOpen) did = "The vault was already locked";
+        else
+            try
+            {
+                if (action == Options.Lock)
+                {
+                    // Whoever is already reading must be stopped at once, before the apps are closed; otherwise they may save first.
+                    var reading = seen.Kind == GuardKind.DataTouched;
+                    if (reading) CloseVault(atOnce: true);
+                    Lock(gently: !reading);
+                    did = "Locked the vault";
+                }
+                else if (action == Options.Pause)
+                {
+                    if (!_paused)
+                    {
+                        Pause();
+                        _pausedBecause = "Paused because Windows asked for administrator rights.";
+                    }
+                    did = _vault.IsOpen ? "Paused private apps" : "Locked the vault";
+                }
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                CloseVault(atOnce: true); // the apps lose their files, which is better than leaving them open to this
+                did = "Closed the vault without closing the apps first: " + e.Message;
+            }
+        // The question itself is no news to the user, who is looking at it. What got the rights is.
+        if (seen.Kind != GuardKind.UacPrompt) AlertLog.Add(seen, did);
+    }
+
+    /// <summary>New private apps get their audit entry within a few seconds of starting.</summary>
+    private void AuditNewProcesses()
+    {
+        var running = BoxProcesses.Running(_account);
+        _audited.IntersectWith(running);
+        foreach (var pid in running)
+        {
+            if (!_audited.Add(pid)) continue;
+            try
+            {
+                using var process = Process.GetProcessById(pid);
+                _access.ProtectProcess(process.SafeHandle);
+            }
+            catch (Exception e) when (e is ArgumentException or InvalidOperationException or Win32Exception) { } // it has just closed
+        }
+    }
+
+    public Reply SetWhenUacShows(string what)
+    {
+        var said = what switch
+        {
+            Options.Lock => "When Windows asks for administrator rights: lock everything",
+            Options.Pause => "When Windows asks for administrator rights: pause private apps",
+            Options.Warn => "When Windows asks for administrator rights: only warn",
+            _ => null,
+        };
+        if (said is null) return Reply.Error("Invalid choice.");
+        if (Approve(Session(), new PromptText("Change what happens at administrator questions", [said], "Change")) is { } refused) return refused;
+        Options.Save(Options.Load() with { WhenUacShows = what });
+        return Reply.Ok;
+    }
+
+    /// <summary>Asks on the password screen: a trusted program no longer locks the vault, whatever it does.</summary>
+    public Reply Trust(string path)
+    {
+        if (AppImporter.Refuse(path) is { } reason) return Reply.Error(reason);
+        var session = Session();
+        Native.Check(Native.WTSQueryUserToken(session, out var token));
+        using var user = token;
+        // Where any program can write, another file could take this one's place, or a library be put next to it.
+        if (!Meanwhile(() => AppImporter.IsProtected(user, path), TimeSpan.FromSeconds(20)))
+            return Reply.Error("Only programs in Program Files, in folders that need administrator rights to change, can be trusted.");
+        var (program, refusal) = Meanwhile(() => TrustedPrograms.Describe(path), TimeSpan.FromSeconds(10));
+        if (program is null) return Reply.Error(refusal!);
+        List<string> details = ["Publisher: " + (program.Publisher.Length > 0 ? program.Publisher : "NO valid signature"), "File: " + Short(path),
+            "PrivacyBox will not warn about this program or lock because of it, even if it opens your private data. Do this only for programs you know, such as your antivirus or backup."];
+        if (Approve(session, new PromptText($"Trust {Short(Path.GetFileName(path))}", [.. details], "Trust")) is { } refused) return refused;
+        return Meanwhile(() => TrustedPrograms.Add(program), TimeSpan.FromSeconds(10)) is { } problem ? Reply.Error(problem) : Reply.Ok;
+    }
+
+    public Reply StopTrusting(string path)
+    {
+        TrustedPrograms.Remove(path);
+        return Reply.Ok;
+    }
+
+    public Reply AlertsSeen()
+    {
+        AlertLog.MarkSeen();
+        return Reply.Ok;
+    }
+
     public Reply List()
     {
         var apps = AppCatalog.Load().Select(a => new AppState(a.Key, a.Value.Name, a.Value.FullPath, a.Value.CannotHide, [.. BoxProcesses.Running(_account, a.Value.FullPath)]));
         var options = Options.Load();
+        var alerts = AlertLog.Load();
         return Reply.Ok with
         {
             Apps = [.. apps], Unlocked = IsUnlocked(Session()), Paused = _paused, AutoPauseMinutes = options.AutoPauseMinutes, WhenWindowsLocks = options.WhenWindowsLocks,
+            WhenUacShows = options.WhenUacShows, NewAlerts = alerts.Count(a => !a.Seen), GuardProblem = _guardProblem, NewestAlert = alerts.FirstOrDefault()?.Id ?? "", Message = _paused ? _pausedBecause : "",
             Encrypted = _vault.IsOpen ? "open" : Vault.Exists ? "locked" : "none",
         };
     }
@@ -92,11 +286,11 @@ internal sealed class AppLauncher : IDisposable
     }
 
     /// <summary>Closes every private app and the encrypted vault. It needs no password: it only takes access away.</summary>
-    public Reply Lock()
+    public Reply Lock(bool gently = true)
     {
         ForgetUnlock();
         var session = Native.WTSGetActiveConsoleSessionId();
-        if (!_paused && session != uint.MaxValue) CloseWindows(session);
+        if (gently && !_paused && session != uint.MaxValue) CloseWindows(session);
         // At least once: Sandboxie's own helpers in the box keep files open as well.
         for (var i = 0; i < 3 && (i == 0 || BoxProcesses.Running(_account).Count > 0); i++)
         {
@@ -109,7 +303,7 @@ internal sealed class AppLauncher : IDisposable
         // Sandboxie lets go of the box's registry a moment after the last program ends.
         var hive = Path.Combine(Vault.BoxFolder, "RegHive");
         for (var wait = 0; _vault.IsOpen && wait < 50 && InUse(hive); wait++) Thread.Sleep(200);
-        _vault.Close();
+        CloseVault();
         return Reply.Ok;
     }
 
@@ -141,6 +335,7 @@ internal sealed class AppLauncher : IDisposable
         var pids = BoxProcesses.Running(_account);
         if (pids.Count == 0) return Lock(); // nothing to keep
         ForgetUnlock();
+        _pausedBecause = "";
         try
         {
             RunAsSystem(Session(), "hide-windows " + string.Join(',', pids));
@@ -168,12 +363,19 @@ internal sealed class AppLauncher : IDisposable
         var screenLocked = _screenLocked;
         var signedOut = _signedOut;
         _screenLocked = _signedOut = false;
+        while (_noticed.TryDequeue(out var seen)) React(seen);
+        if (_elevation.Problem is { } problem) _guardProblem = problem;
         if (!_vault.IsOpen) return;
         var onLock = screenLocked ? Options.Load().WhenWindowsLocks : Options.Nothing;
         if (signedOut || onLock == Options.Lock) Lock();
         else if (_unlocked is not null && !_paused)
         {
             if (onLock == Options.Pause || UnusedTooLong()) Pause();
+            else if (Environment.TickCount64 >= _nextAudit)
+            {
+                _nextAudit = Environment.TickCount64 + 3000;
+                AuditNewProcesses();
+            }
         }
         else if (Environment.TickCount64 >= _nextIdleCheck)
         {
@@ -266,7 +468,7 @@ internal sealed class AppLauncher : IDisposable
         var session = Session();
         Native.Check(Native.WTSQueryUserToken(session, out var token));
         using var user = token;
-        var (files, skipped) = WindowsIdentity.RunImpersonated(user, () => PrivateFiles.Expand(chosen));
+        var (files, skipped) = Meanwhile(() => WindowsIdentity.RunImpersonated(user, () => PrivateFiles.Expand(chosen)));
         if (files.Length == 0) return Reply.Error("There are no files in there.");
         List<string> names = [.. chosen.Take(8).Select(f => Short(Path.GetFileName(f)))];
         if (chosen.Length > names.Count) names.Add($"and {chosen.Length - names.Count} more");
@@ -275,7 +477,7 @@ internal sealed class AppLauncher : IDisposable
         var text = new PromptText($"Add {files.Length} file(s) to private files", [.. names], "Add");
         if ((others.Length == 0 ? Ensure(session, text) : Approve(session, text)) is { } refused) return refused;
         PrivateFiles.MakeFolders();
-        return Reply.Ok with { Copied = PrivateFiles.Import(user, files), Skipped = skipped };
+        return Reply.Ok with { Copied = Meanwhile(() => PrivateFiles.Import(user, files)), Skipped = skipped };
     }
 
     /// <summary>Always asks: any program may send this request, and it brings files out of the vault.</summary>
@@ -294,7 +496,7 @@ internal sealed class AppLauncher : IDisposable
         details.AddRange(files.Take(12).Select(f => Short(PrivateFiles.PlaceOf(f))));
         if (files.Length > 12) details.Add($"and {files.Length - 12} MORE");
         if (Approve(session, new PromptText("Take files out of the vault", [.. details], "Take out")) is { } refused) return refused;
-        PrivateFiles.Export(user, files, folder);
+        Meanwhile(() => { PrivateFiles.Export(user, files, folder); return true; });
         return Reply.Ok with { Message = $"{files.Length} file(s) moved to {folder}" };
     }
 
@@ -317,7 +519,7 @@ internal sealed class AppLauncher : IDisposable
         Native.Check(Native.WTSQueryUserToken(session, out var userToken));
         using var user = userToken;
         using var import = new AppImporter(user, path, wholeFolder);
-        if (import.Prepare() is { } problem) return Reply.Error(problem);
+        if (Meanwhile(import.Prepare) is { } problem) return Reply.Error(problem);
         var apps = AppCatalog.Load();
         if (import.InPlace && apps.Values.Any(a => a.FullPath.Equals(path, StringComparison.OrdinalIgnoreCase))) return Reply.Error("This app is already in the list.");
 
@@ -451,6 +653,7 @@ internal sealed class AppLauncher : IDisposable
         if (_vault.Open(password))
         {
             _wrong = 0;
+            StartGuard();
             return null;
         }
         if (++_wrong < 10) return Reply.Error("Wrong PrivacyBox password.");
@@ -476,6 +679,7 @@ internal sealed class AppLauncher : IDisposable
                 return Reply.Error("The vault was not made, because the recovery key was not confirmed. Try again.");
             }
             _vault.Commit();
+            StartGuard();
             return null;
         }
         finally
@@ -592,6 +796,7 @@ internal sealed class AppLauncher : IDisposable
         using var question = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.Inheritable);
         using var process = StartAsSystem(session, $"{Self} prompt {pipe.GetClientHandleAsString()} {question.GetClientHandleAsString()}", inherit: true);
         _prompt = process;
+        if (_noticed.Any(Stops) || _screenLocked || _signedOut) CancelPrompt(); // came in before there was a window to close
         var bytes = new byte[1024];
         try
         {
@@ -605,6 +810,12 @@ internal sealed class AppLauncher : IDisposable
             Native.WaitForSingleObject(process, 5000);
             Native.Check(Native.GetExitCodeProcess(process, out var code));
             if (code == PasswordPrompt.Cancelled) return null;
+            if (code == PromptKilled)
+            {
+                // Not waited for: while Windows' own question is on screen, the way back opens only afterwards.
+                StartAsSystem(session, $"{Self} restore-desktop", inherit: false).Dispose();
+                return null;
+            }
             if (code != PasswordPrompt.Entered || length == 0)
             {
                 // It may have died while its own desktop was showing.
@@ -654,7 +865,13 @@ internal sealed class AppLauncher : IDisposable
     {
         try { Lock(); }
         catch (Exception e) when (e is Win32Exception or InvalidOperationException or IOException) { }
-        finally { _vault.Dispose(); }
+        finally
+        {
+            StopGuard();
+            _vault.Dispose();
+            _elevation.Dispose();
+            _access.Dispose();
+        }
         if (_signIn is null) return;
         Native.UnloadUserProfile(_signIn, _profile);
         _signIn.Dispose();

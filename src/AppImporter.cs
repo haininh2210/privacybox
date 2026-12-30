@@ -114,16 +114,19 @@ internal sealed class AppImporter(SafeAccessTokenHandle user, string source, boo
         input.CopyTo(output);
     }
 
+    private bool IsProtected() => IsProtected(user, source);
+
     /// <summary>True for a program in Program Files that the user's own programs may not write to.</summary>
-    private bool IsProtected()
+    public static bool IsProtected(SafeAccessTokenHandle user, string source)
     {
         string[] roots = [Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)];
         if (!roots.Any(root => root.Length > 0 && source.StartsWith(root + @"\", StringComparison.OrdinalIgnoreCase))) return false;
-        return AsUser(() =>
+        return WindowsIdentity.RunImpersonated(user, () =>
         {
+            var folder = Path.GetDirectoryName(source)!;
             var all = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0, IgnoreInaccessible = true };
-            return Directory.EnumerateDirectories(_folder, "*", all).Prepend(_folder).All(CannotAdd)
-                && Directory.EnumerateFiles(_folder, "*", all).Where(IsCode).All(CannotChange);
+            return Directory.EnumerateDirectories(folder, "*", all).Prepend(folder).All(CannotAdd)
+                && Directory.EnumerateFiles(folder, "*", all).Where(IsCode).All(CannotChange);
         });
     }
 

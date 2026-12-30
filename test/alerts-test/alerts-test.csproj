@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+  </PropertyGroup>
+  <!-- Only what is tested. Setup, the service connection and the rest are stand-ins, so nothing installed is touched. -->
+  <ItemGroup>
+    <Compile Include="..\..\src\AlertLog.cs" />
+    <Compile Include="..\..\src\TrustedPrograms.cs" />
+    <Compile Include="..\..\src\AlertsForm.cs" />
+    <Compile Include="..\..\src\MainForm.cs" />
+    <Compile Include="..\..\src\GuardEvent.cs" />
+    <Compile Include="..\..\src\Options.cs" />
+    <Compile Include="..\..\src\Signature.cs" />
+    <Compile Include="..\..\src\AppCatalog.cs" />
+  </ItemGroup>
+</Project>

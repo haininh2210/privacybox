@@ -85,13 +85,21 @@ internal static class PasswordPrompt
         }
     }
 
+    /// <summary>Keeps trying for a while: nothing can be switched while Windows shows its own secure screen.</summary>
     public static bool ShowUserDesktop()
     {
-        var user = Native.OpenDesktop("default", 0, false, SwitchRight);
-        if (user == IntPtr.Zero) return false;
-        var ok = Native.SwitchDesktop(user);
-        Native.CloseDesktop(user);
-        return ok;
+        for (var i = 0; i < 600; i++)
+        {
+            var user = Native.OpenDesktop("default", 0, false, SwitchRight);
+            if (user != IntPtr.Zero)
+            {
+                var ok = Native.SwitchDesktop(user);
+                Native.CloseDesktop(user);
+                if (ok) return true;
+            }
+            Thread.Sleep(300);
+        }
+        return false;
     }
 
     /// <summary>Returns what was typed; for a password change, the old and the new one with a zero between them.</summary>

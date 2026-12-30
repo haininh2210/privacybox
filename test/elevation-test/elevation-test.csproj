@@ -1,0 +1,2 @@
+<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net11.0-windows</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup>
+<ItemGroup><Compile Include="..\..\src\ElevationWatch.cs" /><Compile Include="..\..\src\GuardEvent.cs" /><Compile Include="..\..\src\Signature.cs" /></ItemGroup></Project>

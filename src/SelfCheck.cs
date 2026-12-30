@@ -34,6 +34,9 @@ internal static class SelfCheck
         Add(cover is not null && Sandbox.Set(AppLauncher.Box, "CoverBoxedWindows", cover) != 0, "Sandboxie settings are locked with a password",
             "Sandboxie settings CAN BE CHANGED. Run Settings > Update / repair");
 
+        if (list.Encrypted == "open")
+            Add(list.GuardProblem.Length == 0, "Watching for programs that get administrator rights or open private data", "NOT watching for other programs: " + list.GuardProblem);
+
         foreach (var app in list.Apps ?? [])
         {
             if (app.Pids.Length > 0)

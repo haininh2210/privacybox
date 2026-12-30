@@ -19,11 +19,14 @@ internal sealed class BoxService : ServiceBase
     private readonly CancellationTokenSource _stop = new();
     private readonly AppLauncher _launcher = new();
     private Task? _loop;
+    private readonly Lock _waitLock = new();
+    private CancellationTokenSource? _wait;
 
     public BoxService()
     {
         ServiceName = "PrivacyBox";
         CanHandleSessionChangeEvent = CanShutdown = true;
+        _launcher.Wake = () => { lock (_waitLock) _wait?.Cancel(); };
     }
 
     protected override void OnSessionChange(SessionChangeDescription change)
@@ -57,12 +60,15 @@ internal sealed class BoxService : ServiceBase
                 using (var wait = CancellationTokenSource.CreateLinkedTokenSource(stop))
                 {
                     wait.CancelAfter(TimeSpan.FromSeconds(3));
+                    lock (_waitLock) _wait = wait;
+                    if (_launcher.HasNews) wait.Cancel(); // came in before there was a wait to end
                     try { await pipe.WaitForConnectionAsync(wait.Token); }
                     catch (OperationCanceledException) when (!stop.IsCancellationRequested)
                     {
                         Tick();
                         continue;
                     }
+                    finally { lock (_waitLock) _wait = null; }
                 }
                 string request;
                 using (var limit = TimeLimit(stop)) request = await ReadRequestAsync(pipe, limit.Token);
@@ -113,6 +119,10 @@ internal sealed class BoxService : ServiceBase
                 { Verb: "unlock" } => _launcher.Unlock(),
                 { Verb: "auto-pause", Arg: { } minutes } => _launcher.SetAutoPause(minutes),
                 { Verb: "when-windows-locks", Arg: { } what } => _launcher.SetWhenWindowsLocks(what),
+                { Verb: "when-uac-shows", Arg: { } what } => _launcher.SetWhenUacShows(what),
+                { Verb: "trust", Arg: { } path } => _launcher.Trust(path),
+                { Verb: "untrust", Arg: { } path } => _launcher.StopTrusting(path),
+                { Verb: "alerts-seen" } => _launcher.AlertsSeen(),
                 { Verb: "sandbox-password" } => _launcher.ShowSandboxPassword(),
                 { Verb: "files" } => _launcher.OpenFiles(),
                 { Verb: "import", Files: { } files } when files.All(f => f is not null) => _launcher.Import(files),

@@ -57,6 +57,8 @@ try {
     }
   }
 
+  # Auditing of files and processes, which the installer turned on; it was off on this computer before.
+  foreach ($id in '{0cce921d-69ae-11d9-bed3-505054503030}', '{0cce921f-69ae-11d9-bed3-505054503030}') { & "$env:windir\System32\auditpol.exe" /set "/subcategory:$id" /success:disable | Out-Null }
   Remove-All "$pf\PrivacyBox"
   Remove-All "$pf\PrivacyBoxVault\sandboxie-password.txt"
   foreach ($link in "$env:PUBLIC\Desktop\PrivacyBox.lnk", "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\PrivacyBox.lnk", "$env:APPDATA\Microsoft\Windows\SendTo\PrivacyBox.lnk") { Remove-All $link }
