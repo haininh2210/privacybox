@@ -14,6 +14,7 @@ namespace PrivacyBox;
 ///   prompt ANSWER QUESTION  password window, run by the service as SYSTEM on a desktop of its own
 ///   hide-windows PIDS     run by the service in the user's session when private apps are paused
 ///   watch MINUTES SID     run by the service in the user's session, ends when private apps are not used any more
+///   close-windows PIDS    run by the service in the user's session before private apps are ended
 ///   show-windows PIDS     the same when they are resumed
 /// </summary>
 internal static class Program
@@ -37,6 +38,9 @@ internal static class Program
                 return 0;
             case ["watch", var minutes, var account]:
                 return BoxWindows.WaitUntilUnused(TimeSpan.FromMinutes(int.Parse(minutes)), new System.Security.Principal.SecurityIdentifier(account));
+            case ["close-windows", var pids]:
+                BoxWindows.AskToClose(BoxWindows.Of([.. pids.Split(',').Select(int.Parse)]));
+                return 0;
             case ["show-windows", var pids]:
                 BoxWindows.ShowAgain([.. pids.Split(',').Select(int.Parse)]);
                 return 0;

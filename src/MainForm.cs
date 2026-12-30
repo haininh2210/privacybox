@@ -18,6 +18,7 @@ internal sealed class MainForm : Form
     private readonly ContextMenuStrip _filesMenu = new(), _settingsMenu = new();
     private bool _installed, _busy, _quit, _paused, _unlocked, _hasVault;
     private int _autoPause;
+    private string _whenWindowsLocks = "";
 
     public MainForm()
     {
@@ -121,6 +122,7 @@ internal sealed class MainForm : Form
             _unlocked = reply.Unlocked;
             _hasVault = reply.Encrypted != "none";
             _autoPause = reply.AutoPauseMinutes;
+            _whenWindowsLocks = reply.WhenWindowsLocks;
             Show(reply.Apps ?? []);
         }
         _status.Text = !installed ? "Not installed. Click Install to start."
@@ -202,6 +204,10 @@ internal sealed class MainForm : Form
         foreach (var minutes in new[] { 1, 5, 10, 15, 30, 60, 0 })
             pause.DropDownItems.Add(new ToolStripMenuItem(minutes == 0 ? "Never" : $"After {minutes} min without use", null, (_, _) => Send(new Request("auto-pause", minutes.ToString()))) { Checked = minutes == _autoPause });
         _settingsMenu.Items.Add(pause);
+        var locks = new ToolStripMenuItem("When Windows locks");
+        foreach (var (what, label) in new[] { (Options.Lock, "Lock everything"), (Options.Pause, "Only pause"), (Options.Nothing, "Do nothing") })
+            locks.DropDownItems.Add(new ToolStripMenuItem(label, null, (_, _) => Send(new Request("when-windows-locks", what))) { Checked = what == _whenWindowsLocks });
+        _settingsMenu.Items.Add(locks);
         _settingsMenu.Items.Add("Change password...", null, (_, _) => Send(new Request("password"), "{0}"));
         _settingsMenu.Items.Add("Show Sandboxie password...", null, (_, _) => Send(new Request("sandbox-password")));
         _settingsMenu.Items.Add(new ToolStripSeparator());
@@ -233,28 +239,19 @@ internal sealed class MainForm : Form
     private async void LockAll()
     {
         if (_known.Any(a => a.Pids.Length > 0) && MessageBox.Show(this, "Close all private apps and lock?", Text, MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
-        await SendAsync(new Request("lock"), "", closeFirst: true);
+        await SendAsync(new Request("lock"), "");
     }
 
     private async void Send(Request request, string done = "") => await SendAsync(request, done);
 
-    private async Task<Reply> SendAsync(Request request, string done, bool closeFirst = false)
+    private async Task<Reply> SendAsync(Request request, string done)
     {
         if (_busy) return Reply.Cancelled;
         _busy = true;
         UseWaitCursor = true;
         UpdateButtons();
         _status.Text = request.Verb switch { "lock" => "Closing apps...", "import" => "Adding files...", "add" => "Adding the app. A large app can take a few minutes...", _ => "Waiting..." };
-        var pids = _known.SelectMany(a => a.Pids).ToArray();
-        var reply = await Task.Run(() =>
-        {
-            if (closeFirst && pids.Length > 0)
-            {
-                BoxWindows.AskToClose(BoxWindows.Of(pids)); // lets apps save before the service ends what is left
-                Thread.Sleep(2500);
-            }
-            return ServiceClient.Send(request);
-        });
+        var reply = await Task.Run(() => ServiceClient.Send(request));
         _busy = false;
         UseWaitCursor = false;
         if (reply.Status == "ERROR") MessageBox.Show(this, reply.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -287,7 +284,7 @@ internal sealed class MainForm : Form
         if (_known.Any(a => a.Pids.Length > 0))
         {
             if (MessageBox.Show(this, "Updating closes all private apps. Continue?", Text, MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
-            await SendAsync(new Request("lock"), "", closeFirst: true);
+            await SendAsync(new Request("lock"), "");
         }
         _busy = true;
         UpdateButtons();

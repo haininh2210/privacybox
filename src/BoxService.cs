@@ -112,6 +112,7 @@ internal sealed class BoxService : ServiceBase
                 { Verb: "pause" } => _launcher.Pause(),
                 { Verb: "unlock" } => _launcher.Unlock(),
                 { Verb: "auto-pause", Arg: { } minutes } => _launcher.SetAutoPause(minutes),
+                { Verb: "when-windows-locks", Arg: { } what } => _launcher.SetWhenWindowsLocks(what),
                 { Verb: "sandbox-password" } => _launcher.ShowSandboxPassword(),
                 { Verb: "files" } => _launcher.OpenFiles(),
                 { Verb: "import", Files: { } files } when files.All(f => f is not null) => _launcher.Import(files),

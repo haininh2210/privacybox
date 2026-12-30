@@ -36,9 +36,10 @@ internal sealed class AppLauncher : IDisposable
     public Reply List()
     {
         var apps = AppCatalog.Load().Select(a => new AppState(a.Key, a.Value.Name, a.Value.FullPath, a.Value.CannotHide, [.. BoxProcesses.Running(_account, a.Value.FullPath)]));
+        var options = Options.Load();
         return Reply.Ok with
         {
-            Apps = [.. apps], Unlocked = IsUnlocked(Session()), Paused = _paused, AutoPauseMinutes = Options.Load().AutoPauseMinutes,
+            Apps = [.. apps], Unlocked = IsUnlocked(Session()), Paused = _paused, AutoPauseMinutes = options.AutoPauseMinutes, WhenWindowsLocks = options.WhenWindowsLocks,
             Encrypted = _vault.IsOpen ? "open" : Vault.Exists ? "locked" : "none",
         };
     }
@@ -95,6 +96,7 @@ internal sealed class AppLauncher : IDisposable
     {
         ForgetUnlock();
         var session = Native.WTSGetActiveConsoleSessionId();
+        if (!_paused && session != uint.MaxValue) CloseWindows(session);
         // At least once: Sandboxie's own helpers in the box keep files open as well.
         for (var i = 0; i < 3 && (i == 0 || BoxProcesses.Running(_account).Count > 0); i++)
         {
@@ -109,6 +111,16 @@ internal sealed class AppLauncher : IDisposable
         for (var wait = 0; _vault.IsOpen && wait < 50 && InUse(hive); wait++) Thread.Sleep(200);
         _vault.Close();
         return Reply.Ok;
+    }
+
+    /// <summary>Lets the apps save and close by themselves first. What is still open after that is ended.</summary>
+    private void CloseWindows(uint session)
+    {
+        var pids = BoxProcesses.Running(_account);
+        if (pids.Count == 0) return;
+        try { RunAsSystem(session, "close-windows " + string.Join(',', pids)); }
+        catch (Exception e) when (e is InvalidOperationException or Win32Exception) { return; }
+        for (var wait = 0; wait < 25 && BoxProcesses.Running(_account).Count > 0; wait++) Thread.Sleep(100);
     }
 
     private static bool InUse(string file)
@@ -157,10 +169,11 @@ internal sealed class AppLauncher : IDisposable
         var signedOut = _signedOut;
         _screenLocked = _signedOut = false;
         if (!_vault.IsOpen) return;
-        if (signedOut) Lock();
+        var onLock = screenLocked ? Options.Load().WhenWindowsLocks : Options.Nothing;
+        if (signedOut || onLock == Options.Lock) Lock();
         else if (_unlocked is not null && !_paused)
         {
-            if (screenLocked || UnusedTooLong()) Pause();
+            if (onLock == Options.Pause || UnusedTooLong()) Pause();
         }
         else if (Environment.TickCount64 >= _nextIdleCheck)
         {
@@ -214,6 +227,21 @@ internal sealed class AppLauncher : IDisposable
         if (Approve(Session(), new PromptText("Change auto-pause", [said], "Change")) is { } refused) return refused;
         Options.Save(Options.Load() with { AutoPauseMinutes = minutes });
         StopWatching();
+        return Reply.Ok;
+    }
+
+    public Reply SetWhenWindowsLocks(string what)
+    {
+        var said = what switch
+        {
+            Options.Lock => "When Windows locks: close private apps and lock the vault",
+            Options.Pause => "When Windows locks: only pause private apps",
+            Options.Nothing => "When Windows locks: do nothing",
+            _ => null,
+        };
+        if (said is null) return Reply.Error("Invalid choice.");
+        if (Approve(Session(), new PromptText("Change what happens when Windows locks", [said], "Change")) is { } refused) return refused;
+        Options.Save(Options.Load() with { WhenWindowsLocks = what });
         return Reply.Ok;
     }
 
