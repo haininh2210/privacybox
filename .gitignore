@@ -1,0 +1,12 @@
+bin/
+obj/
+out/
+app/
+*.png
+*.log
+test/**/log.txt*
+test/vault-class-test/Vault.copy.cs
+test/ui-test/fake app/
+test/ui-test/blocked.txt
+test/ui-test/fake.pid
+test/owner-log.txt
