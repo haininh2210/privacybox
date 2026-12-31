@@ -18,7 +18,7 @@ internal static class SelfCheck
             return [new(CheckResult.Unknown, "PrivacyBox is running as administrator, so the results would be wrong. Open it normally and try again.")];
 
         var list = ServiceClient.Send(new Request("list"));
-        Add(list.Status == "OK", "The service is running", "The service is not responding: " + list.Message);
+        Add(list.Status == "OK", "The service is running", "The service is not responding: " + list.Message + " Try Tools > Restart service");
 
         Add(!CanWrite(Setup.ProgramFolder), "Program files cannot be changed", "Program files can be changed from outside");
         Add(list.Encrypted is "open" or "locked", list.Encrypted == "open" ? "Private data is in the encrypted vault (now open; Lock closes it)" : "Private data is in the encrypted vault, and the vault is locked",

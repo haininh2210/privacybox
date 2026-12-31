@@ -48,22 +48,32 @@ internal static class Setup
         }
     }
 
-    /// <summary>Starts the installer with administrator rights and waits for it. False when the user refused.</summary>
-    public static bool Launch()
+    /// <summary>Starts the installer, or the restart of the service, with administrator rights and waits for it. False when the user refused.</summary>
+    public static bool Launch(string task = "setup")
     {
         if (RiskySettings() is { Length: > 0 } risky)
         {
-            MessageBox.Show("Not installed: these environment variables can inject code into PrivacyBox: " + string.Join(", ", risky) + ". If you did not set them yourself, delete them in Windows Environment Variables.",
+            MessageBox.Show("Nothing was changed: these environment variables can inject code into PrivacyBox: " + string.Join(", ", risky) + ". If you did not set them yourself, delete them in Windows Environment Variables.",
                 "PrivacyBox", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return false;
         }
+        CloseApps();
         try
         {
-            using var process = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "setup") { UseShellExecute = true, Verb = "runas" });
+            using var process = Process.Start(new ProcessStartInfo(task == "setup" ? Environment.ProcessPath! : Path.Combine(ProgramFolder, "PrivacyBox.exe"), task) { UseShellExecute = true, Verb = "runas" });
             process?.WaitForExit();
             return process?.ExitCode == 0;
         }
         catch (Win32Exception) { return false; }
+    }
+
+    /// <summary>
+    /// Before Windows asks for administrator rights: that question freezes private apps, and then they can no longer save.
+    /// A service that does not answer in time is not waited for.
+    /// </summary>
+    public static void CloseApps()
+    {
+        if (ServiceInstalled) Task.Run(() => ServiceClient.Send(new Request("lock"), 3000)).Wait(TimeSpan.FromSeconds(30));
     }
 
     /// <summary>User settings that make .NET load other code into a program, the installer with its administrator rights included.</summary>
@@ -95,12 +105,14 @@ internal static class Setup
     public static int Run()
     {
         if (!Environment.IsPrivilegedProcess) return Launch() ? 0 : 1;
+        var copied = false;
         try
         {
             if (!Sandbox.Installed) throw new InvalidOperationException("Sandboxie-Plus is not installed. Install it from sandboxie-plus.com, then run this again.");
             if (!AccountExists()) CreateAccount(Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(24)) + "aA1!"); // replaced when the vault is made
             JoinUsers();
             CopyProgram();
+            copied = true;
             Log("done: CopyProgram");
             if (!MakeFolders()) return 1;
             Log("done: MakeFolders");
@@ -118,9 +130,63 @@ internal static class Setup
         catch (Exception e)
         {
             Log(e.ToString());
+            if (!copied && ServiceInstalled) // the old version is still complete
+                try { StartService(); } catch (Exception again) { Log("the old version did not start: " + again.Message); }
             Say("Installation did not finish: " + e.Message, MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
+    }
+
+    /// <summary>For a service that no longer answers. Private apps are closed and the vault is locked.</summary>
+    public static int Restart()
+    {
+        if (!Environment.IsPrivilegedProcess) return Launch("restart-service") ? 0 : 1;
+        try
+        {
+            StopService();
+            StartService();
+            Log("done: Restart");
+            return 0;
+        }
+        catch (Exception e)
+        {
+            Log(e.ToString());
+            Say("The service was not restarted: " + e.Message, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return 1;
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)] private struct ServiceState { public int Type, State, Accepts, ExitCode, OwnExitCode, CheckPoint, WaitHint, ProcessId, Flags; }
+    [DllImport("advapi32", SetLastError = true)] private static extern bool QueryServiceStatusEx(SafeHandle service, int level, out ServiceState state, int size, out int needed);
+
+    /// <summary>One that does not stop by itself is ended. That locks the vault as well, because its disk is tied to the service's process.</summary>
+    private static void StopService()
+    {
+        if (!ServiceInstalled) return;
+        using var service = new ServiceController(Service);
+        if (service.Status == ServiceControllerStatus.Stopped) return;
+        try { if (service.Status != ServiceControllerStatus.StopPending) service.Stop(); }
+        catch (InvalidOperationException e) { Log("the service did not take the stop: " + (e.InnerException ?? e).Message); }
+        try
+        {
+            service.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(115)); // the service itself asks Windows for 110
+            return;
+        }
+        catch (System.ServiceProcess.TimeoutException) { Log("the service does not stop, so it is ended"); }
+        Native.Check(QueryServiceStatusEx(service.ServiceHandle, 0, out var state, Marshal.SizeOf<ServiceState>(), out _));
+        if (state.ProcessId != 0)
+        {
+            Process.EnterDebugMode(); // administrators may not end a SYSTEM process without it
+            try
+            {
+                using var process = Process.GetProcessById(state.ProcessId);
+                process.Kill();
+            }
+            catch (ArgumentException) { } // it has just stopped
+        }
+        service.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(15));
+        Sandbox.Run("Start.exe", $"/box:{AppLauncher.Box}", "/silent", "/terminate");
+        if (AccountExists()) BoxProcesses.End((SecurityIdentifier)new NTAccount(Environment.MachineName, AppLauncher.Account).Translate(typeof(SecurityIdentifier)));
     }
 
     private static bool AccountExists()
@@ -162,15 +228,7 @@ internal static class Setup
 
     private static void CopyProgram()
     {
-        if (ServiceInstalled)
-        {
-            using var service = new ServiceController(Service);
-            if (service.Status != ServiceControllerStatus.Stopped)
-            {
-                service.Stop();
-                service.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(120));
-            }
-        }
+        StopService();
         // Program Files: ordinary programs, the worker included, cannot replace anything here.
         Directory.CreateDirectory(Path.Combine(ProgramFolder, "apps"));
         var target = Path.Combine(ProgramFolder, "PrivacyBox.exe");
@@ -179,8 +237,10 @@ internal static class Setup
             // A management window opened from the old copy keeps that file in use; a file in use can still be renamed.
             foreach (var old in Directory.GetFiles(ProgramFolder, "PrivacyBox.exe.old*"))
                 try { File.Delete(old); } catch (UnauthorizedAccessException) { } // that window is still open; the next update removes it
+            // Copied first, so that a full disk leaves the old version as it was.
+            File.Copy(Environment.ProcessPath!, target + ".new", overwrite: true);
             if (File.Exists(target)) File.Move(target, target + ".old-" + Guid.NewGuid().ToString("N"));
-            File.Copy(Environment.ProcessPath!, target);
+            File.Move(target + ".new", target);
             // Left by the first version, which was not a single file.
             foreach (var name in new[] { "PrivacyBox.dll", "PrivacyBox.deps.json", "PrivacyBox.runtimeconfig.json", "System.ServiceProcess.ServiceController.dll" })
                 try { File.Delete(Path.Combine(ProgramFolder, name)); } catch (UnauthorizedAccessException) { } // still open somewhere; harmless

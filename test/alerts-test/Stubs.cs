@@ -28,7 +28,7 @@ internal static class Setup
 {
     public static readonly string ProgramFolder = Path.Combine(Path.GetTempPath(), "PrivacyBox.AlertsTest." + Environment.ProcessId);
     public static bool ServiceInstalled => true;
-    public static bool Launch() => false;
+    public static bool Launch(string task = "setup") => false;
 }
 
 internal enum CheckResult { Pass, Fail, Unknown }

@@ -10,6 +10,8 @@ namespace PrivacyBox;
 ///   add-files PATHS       adds files to the vault, for Explorer's "Send to" menu
 ///   files                 the private files window, run by the service inside the sandbox
 ///   setup                 installs or updates everything; asks for administrator rights
+///   lock                  closes private apps and locks the vault, for install.ps1
+///   restart-service       restarts a service that no longer answers; asks for administrator rights
 ///   service               runs as SYSTEM, asks for the password and starts the apps
 ///   prompt ANSWER QUESTION  password window, run by the service as SYSTEM on a desktop of its own
 ///   hide-windows PIDS     run by the service in the user's session when private apps are paused
@@ -54,6 +56,12 @@ internal static class Program
             case ["setup"]:
                 ApplicationConfiguration.Initialize();
                 return Setup.Run();
+            case ["lock"]:
+                Setup.CloseApps();
+                return 0;
+            case ["restart-service"]:
+                ApplicationConfiguration.Initialize();
+                return Setup.Restart();
             case ["open", var id]:
                 ApplicationConfiguration.Initialize();
                 var reply = ServiceClient.Send(new Request("open", id));

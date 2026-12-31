@@ -10,7 +10,8 @@ internal sealed class MainForm : Form
     private readonly ImageList _icons = new() { ImageSize = new Size(24, 24), ColorDepth = ColorDepth.Depth32Bit };
     private readonly Panel _banner = new() { Dock = DockStyle.Top, Height = 32, BackColor = Ui.Notice, Visible = false };
     private readonly LinkLabel _alertLine = new() { AutoSize = true, Visible = false, LinkColor = Ui.Bad, ActiveLinkColor = Ui.Bad, VisitedLinkColor = Ui.Bad, Margin = new Padding(0, 0, 16, 0) };
-    private readonly LinkLabel _guardLine = new() { AutoSize = true, Visible = false, LinkColor = Ui.Bad, ActiveLinkColor = Ui.Bad, VisitedLinkColor = Ui.Bad, Text = "Not watching for other programs. Run the self-check." };
+    private readonly LinkLabel _guardLine = new() { AutoSize = true, Visible = false, LinkColor = Ui.Bad, ActiveLinkColor = Ui.Bad, VisitedLinkColor = Ui.Bad, Text = "Not watching for other programs. Run the self-check.", Margin = new Padding(0, 0, 16, 0) };
+    private readonly LinkLabel _serviceLine = new() { AutoSize = true, Visible = false, LinkColor = Ui.Bad, ActiveLinkColor = Ui.Bad, VisitedLinkColor = Ui.Bad, Text = "The service is not responding. Click to restart it." };
     // Shown instead of the list while there is nothing to list.
     private readonly TableLayoutPanel _state = new() { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6 };
     private readonly PictureBox _picture = new() { SizeMode = PictureBoxSizeMode.AutoSize, Anchor = AnchorStyles.None };
@@ -26,13 +27,13 @@ internal sealed class MainForm : Form
     private readonly NotifyIcon _tray;
     private readonly System.Windows.Forms.Timer _refresh = new() { Interval = 3000 };
     private AppState[] _known = [];
-    private bool _installed, _loaded, _busy, _quit, _paused, _unlocked, _hasVault;
+    private bool _installed, _loaded, _busy, _servicing, _quit, _paused, _unlocked, _hasVault;
     private int _autoPause;
     private string _whenWindowsLocks = "", _whenUacShows = "", _whyPaused = "", _shownPicture = "";
     private int _newAlerts;
     private bool _balloonDue, _guardProblem;
     private string? _newestAlert;
-    private long _nextBalloon;
+    private long _nextBalloon, _silentSince;
     private AlertsForm? _alerts;
 
     public MainForm()
@@ -82,10 +83,11 @@ internal sealed class MainForm : Form
         FillMenus();
 
         var lines = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Padding = new Padding(12, 8, 0, 0) };
-        lines.Controls.AddRange([_alertLine, _guardLine]);
+        lines.Controls.AddRange([_alertLine, _guardLine, _serviceLine]);
         _banner.Controls.Add(lines);
         _alertLine.LinkClicked += (_, _) => ShowAlerts();
         _guardLine.LinkClicked += (_, _) => Check();
+        _serviceLine.LinkClicked += (_, _) => RestartService();
 
         _state.RowStyles.Add(new RowStyle(SizeType.Percent, 45));
         for (var i = 0; i < 4; i++) _state.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -113,7 +115,7 @@ internal sealed class MainForm : Form
 
         UpdateButtons();
         AllowDrop = true;
-        DragEnter += (_, e) => e.Effect = _installed && !_busy && e.Data?.GetDataPresent(DataFormats.FileDrop) == true ? DragDropEffects.Copy : DragDropEffects.None;
+        DragEnter += (_, e) => e.Effect = _installed && Idle && e.Data?.GetDataPresent(DataFormats.FileDrop) == true ? DragDropEffects.Copy : DragDropEffects.None;
         // Later, so that Explorer is not kept waiting while the password is typed.
         DragDrop += (_, e) => { if (e.Data?.GetData(DataFormats.FileDrop) is string[] dropped) BeginInvoke(() => AddFiles(dropped)); };
         FileAdder.AddToSendTo();
@@ -143,7 +145,7 @@ internal sealed class MainForm : Form
     /// <summary>The buttons stay where they are; what makes no sense now is grey.</summary>
     private void UpdateButtons()
     {
-        var ready = _installed && _loaded && !_busy;
+        var ready = _installed && _loaded && Idle;
         _unlock.Text = UnlockText;
         _unlock.Visible = !_unlocked;
         _pause.Visible = _unlocked;
@@ -151,8 +153,10 @@ internal sealed class MainForm : Form
         _add.Enabled = _files.Enabled = _pause.Enabled = ready && _unlocked;
         _lock.Enabled = ready && (_unlocked || _paused);
         _unlock.Enabled = _settings.Enabled = _alertsButton.Enabled = ready;
-        _action.Enabled = !_busy;
+        _action.Enabled = Idle;
     }
+
+    private bool Idle => !_busy && !_servicing;
 
     private string UnlockText => !_hasVault ? "Create vault" : _paused ? "Resume" : "Unlock";
 
@@ -168,7 +172,7 @@ internal sealed class MainForm : Form
 
     private void FillMenus()
     {
-        var ready = _installed && _loaded && !_busy;
+        var ready = _installed && _loaded && Idle;
         var open = ready && _unlocked;
         void Fill(ToolStripMenuItem menu, params ToolStripItem[] items)
         {
@@ -180,7 +184,8 @@ internal sealed class MainForm : Form
         Fill(_fileMenu, [_unlocked ? Entry("Pause", Pause, ready) : Entry(UnlockText, Unlock, ready), Entry("Lock", LockAll, ready && (_unlocked || _paused)),
             new ToolStripSeparator(), .. files, new ToolStripSeparator(), Entry("Exit", Exit)]);
         Fill(_appMenu, Entry("Open", OpenSelected, open && Selected is not null), new ToolStripSeparator(), Entry("Add app...", AddApp, open), Entry("Remove from list", RemoveSelected, open && Selected is not null));
-        Fill(_toolsMenu, Entry("Alerts...", ShowAlerts, ready), Entry("Self-check...", Check, !_busy), Entry("Update or repair...", InstallOrUpdate, !_busy), new ToolStripSeparator(),
+        Fill(_toolsMenu, Entry("Alerts...", ShowAlerts, ready), Entry("Self-check...", Check, Idle), Entry("Update or repair...", InstallOrUpdate, Idle),
+            Entry("Restart service...", RestartService, _installed && !_servicing), new ToolStripSeparator(),
             Entry("Change password...", () => Send(new Request("password"), "{0}"), ready && _hasVault), Entry("Show Sandboxie password...", () => Send(new Request("sandbox-password")), ready),
             new ToolStripSeparator(), Entry("Settings...", ShowSettings, ready));
     }
@@ -203,10 +208,10 @@ internal sealed class MainForm : Form
 
     private async void RefreshList()
     {
-        if (_busy) return;
+        if (!Idle) return;
         // The service answers one request at a time, so a short wait is enough and never holds the window.
         var (installed, reply) = await Task.Run(() => Setup.ServiceInstalled ? (true, ServiceClient.Send(new Request("list"), 1000)) : (false, Reply.Ok));
-        if (IsDisposed || _busy) return;
+        if (IsDisposed || !Idle) return;
         Display(installed, reply);
     }
 
@@ -228,8 +233,13 @@ internal sealed class MainForm : Form
             NoteAlerts(reply.NewAlerts, reply.NewestAlert);
             Show(reply.Apps ?? []);
         }
-        _guardLine.Visible = _guardProblem;
-        _banner.Visible = _newAlerts > 0 || _guardProblem;
+        if (answered || !installed) _silentSince = 0;
+        else if (_silentSince == 0) _silentSince = Environment.TickCount64;
+        // Not at once: files that are being added from Explorer keep the service busy as well.
+        var silent = _silentSince != 0 && Environment.TickCount64 - _silentSince >= 60_000;
+        _serviceLine.Visible = silent;
+        _guardLine.Visible = _guardProblem && !silent;
+        _banner.Visible = _newAlerts > 0 || _guardProblem || silent;
         _status.Text = !installed ? "Not installed" : !answered ? "The service is not responding yet" : _unlocked ? "Ready. Drop files here to add them to the vault." : _paused ? "Paused" : _hasVault ? "Locked" : "Ready";
         var running = _known.Count(a => a.Pids.Length > 0);
         _count.Text = $"{_known.Length} {(_known.Length == 1 ? "app" : "apps")}, {running} running";
@@ -375,7 +385,7 @@ internal sealed class MainForm : Form
 
     /// <summary>The alerts window shows errors itself, so that they appear on top of it.</summary>
     private Task<Reply> SendForAlerts(Request request) =>
-        _busy ? Task.FromResult(Reply.Error("PrivacyBox is busy with something else. Try again in a moment.")) : SendAsync(request, "", tellError: false);
+        Idle ? SendAsync(request, "", tellError: false) : Task.FromResult(Reply.Error("PrivacyBox is busy with something else. Try again in a moment."));
 
     private void AddFiles()
     {
@@ -398,7 +408,7 @@ internal sealed class MainForm : Form
 
     private async Task<Reply> SendAsync(Request request, string done, bool tellError = true)
     {
-        if (_busy) return Reply.Cancelled;
+        if (!Idle) return Reply.Cancelled;
         _busy = true;
         UseWaitCursor = true;
         UpdateButtons();
@@ -406,7 +416,7 @@ internal sealed class MainForm : Form
         var reply = await Task.Run(() => ServiceClient.Send(request));
         _busy = false;
         UseWaitCursor = false;
-        if (reply.Status == "ERROR" && tellError) Ui.Tell(this, reply.Message, warning: true);
+        if (reply.Status == "ERROR" && tellError && !_servicing) Ui.Tell(this, reply.Message, warning: true);
         else if (reply.Status == "OK" && done.Length > 0) Ui.Tell(this, string.Format(done, reply.Message));
         RefreshList();
         return reply;
@@ -414,7 +424,7 @@ internal sealed class MainForm : Form
 
     private async void Check()
     {
-        if (_busy) return;
+        if (!Idle) return;
         _busy = true;
         UpdateButtons();
         _status.Text = "Checking...";
@@ -452,13 +462,13 @@ internal sealed class MainForm : Form
         if (_known.Any(a => a.Pids.Length > 0))
         {
             if (!Ui.Ask(this, "Update PrivacyBox?", "All private apps will be closed.", "Update")) return;
-            await SendAsync(new Request("lock"), "");
         }
-        _busy = true;
+        if (!Idle) return;
+        _servicing = true;
         UpdateButtons();
         _status.Text = "Installing...";
-        var done = await Task.Run(Setup.Launch);
-        _busy = false;
+        var done = await Task.Run(() => Setup.Launch());
+        _servicing = false;
         var installed = Path.Combine(Setup.ProgramFolder, "PrivacyBox.exe");
         if (done && !string.Equals(installed, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase))
         {
@@ -468,6 +478,20 @@ internal sealed class MainForm : Form
             Close();
             return;
         }
+        RefreshList();
+    }
+
+    /// <summary>Possible while a request is waiting for an answer, because that is what a service that hangs looks like.</summary>
+    private async void RestartService()
+    {
+        if (_servicing || !Ui.Ask(this, "Restart the PrivacyBox service?", "All private apps will be closed and the vault will be locked. Windows asks for administrator rights.\n\nIf files are being added right now, wait for that instead. A stuck service can take two minutes.", "Restart")) return;
+        _servicing = true;
+        UpdateButtons();
+        _status.Text = "Restarting the service...";
+        await Task.Run(() => Setup.Launch("restart-service"));
+        _servicing = false;
+        _silentSince = 0;
+        UpdateButtons();
         RefreshList();
     }
 

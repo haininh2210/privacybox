@@ -203,8 +203,8 @@ internal sealed class AppLauncher : IDisposable
         Native.Check(Native.WTSQueryUserToken(session, out var token));
         using var user = token;
         // Where any program can write, another file could take this one's place, or a library be put next to it.
-        if (!Meanwhile(() => AppImporter.IsProtected(user, path), TimeSpan.FromSeconds(20)))
-            return Reply.Error("Only programs in Program Files, in folders that need administrator rights to change, can be trusted.");
+        if (!Meanwhile(() => AppImporter.IsProtected(user, path) || AppImporter.IsInWindowsFolder(user, path), TimeSpan.FromSeconds(20)))
+            return Reply.Error("Only programs in Program Files or directly in the Windows folder, where changes need administrator rights, can be trusted.");
         var (program, refusal) = Meanwhile(() => TrustedPrograms.Describe(path), TimeSpan.FromSeconds(10));
         if (program is null) return Reply.Error(refusal!);
         List<string> details = ["Publisher: " + (program.Publisher.Length > 0 ? program.Publisher : "NO valid signature"), "File: " + Short(path),
@@ -292,11 +292,13 @@ internal sealed class AppLauncher : IDisposable
         var session = Native.WTSGetActiveConsoleSessionId();
         if (gently && !_paused && session != uint.MaxValue) CloseWindows(session);
         // At least once: Sandboxie's own helpers in the box keep files open as well.
-        for (var i = 0; i < 3 && (i == 0 || BoxProcesses.Running(_account).Count > 0); i++)
+        for (var i = 0; i < 3; i++)
         {
             using (var stop = StartAsSystem(session == uint.MaxValue ? 0 : session, $"\"{SandboxStart}\" /box:{Box} /silent /terminate", inherit: false))
                 Native.WaitForSingleObject(stop, 10_000);
-            for (var wait = 0; wait < 20 && BoxProcesses.Running(_account).Count > 0; wait++) Thread.Sleep(100);
+            if (AllEnded(TimeSpan.FromSeconds(1))) break;
+            BoxProcesses.End(_account);
+            if (AllEnded(TimeSpan.FromSeconds(2))) break;
         }
         // Whatever is still there loses its files: nothing, a program posing as a private app least of all, may keep the vault open.
         _paused = false;
@@ -314,7 +316,14 @@ internal sealed class AppLauncher : IDisposable
         if (pids.Count == 0) return;
         try { RunAsSystem(session, "close-windows " + string.Join(',', pids)); }
         catch (Exception e) when (e is InvalidOperationException or Win32Exception) { return; }
-        for (var wait = 0; wait < 25 && BoxProcesses.Running(_account).Count > 0; wait++) Thread.Sleep(100);
+        AllEnded(TimeSpan.FromSeconds(2.5));
+    }
+
+    private bool AllEnded(TimeSpan patience)
+    {
+        for (var clock = Stopwatch.StartNew(); BoxProcesses.Running(_account).Count > 0; Thread.Sleep(100))
+            if (clock.Elapsed > patience) return false;
+        return true;
     }
 
     private static bool InUse(string file)

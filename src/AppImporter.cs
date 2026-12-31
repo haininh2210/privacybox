@@ -130,6 +130,14 @@ internal sealed class AppImporter(SafeAccessTokenHandle user, string source, boo
         });
     }
 
+    /// <summary>For trust only: directly in the Windows folder, where tools such as Sysmon put themselves. Not deeper; there Windows keeps its own tools, and folders open to all.</summary>
+    public static bool IsInWindowsFolder(SafeAccessTokenHandle user, string source)
+    {
+        var folder = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        if (!string.Equals(Path.GetDirectoryName(source), folder, StringComparison.OrdinalIgnoreCase)) return false;
+        return WindowsIdentity.RunImpersonated(user, () => CannotAdd(folder) && Directory.EnumerateFiles(folder).Where(IsCode).All(CannotChange));
+    }
+
     private static bool IsCode(string file) => Path.GetExtension(file).ToLowerInvariant() is ".exe" or ".dll";
 
     private static bool CannotChange(string file)
