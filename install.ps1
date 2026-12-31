@@ -1,7 +1,8 @@
 # by_claude
 # Installs PrivacyBox and what it needs: .NET Desktop Runtime and Sandboxie-Plus. What is already there is left alone.
 # Start it with install.cmd. PrivacyBox.exe must be next to this file or in the folder "app".
-param([switch]$Check) # only shows what is there and what is missing; changes nothing
+param([switch]$Check, # only shows what is there and what is missing; changes nothing
+      [switch]$Update) # used by update.ps1: waits for the result, also when administrator rights are needed
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $sys = "$env:windir\System32"; $sandboxie = "$env:ProgramFiles\Sandboxie-Plus"
@@ -45,7 +46,7 @@ function Invoke-Program($file, $arguments) {
   $process.ExitCode
 }
 
-$exe = @("$PSScriptRoot\PrivacyBox.exe", "$PSScriptRoot\app\PrivacyBox.exe") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+$exe = @("$PSScriptRoot\app\PrivacyBox.exe", "$PSScriptRoot\PrivacyBox.exe") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 $obstacle = Get-Obstacle; $net = Get-DotNet; $sb = Get-Sandboxie
 $smart = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -ErrorAction SilentlyContinue).VerifiedAndReputablePolicyState -eq 1
 function Show($name, $found, $missing) { Write-Host ('  {0,-24}{1}' -f $name, $(if ($found) { $found } else { $missing })) -ForegroundColor $(if ($found) { 'Green' } else { 'Yellow' }) }
@@ -68,9 +69,12 @@ try {
   $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
   if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     Write-Host 'Answer Yes when Windows asks for administrator rights. Setup continues in a new window.'
-    try { Start-Process "$sys\WindowsPowerShell\v1.0\powershell.exe" -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`"" }
+    # Now, because the question for administrator rights freezes private apps, and then they can no longer save.
+    if ((Get-Service PrivacyBox -ErrorAction SilentlyContinue).Status -eq 'Running') { [void](Start-Process $exe -ArgumentList lock -PassThru).WaitForExit(40000) }
+    $arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`"" + $(if ($Update) { ' -Update' })
+    try { $elevated = Start-Process "$sys\WindowsPowerShell\v1.0\powershell.exe" -Verb RunAs -ArgumentList $arguments -PassThru -Wait:$Update }
     catch { throw 'Administrator rights were not given. Nothing was changed.' }
-    exit 0
+    exit $(if ($Update) { $elevated.ExitCode } else { 0 })
   }
   # In Program Files, where ordinary programs cannot swap a file between the check and the start.
   $work = "$env:ProgramFiles\PrivacyBox-setup-$([guid]::NewGuid().ToString('N'))"
@@ -97,6 +101,7 @@ try {
   Write-Host 'Installing PrivacyBox. Private apps that are open will be closed...'
   $result = Invoke-Program "$work\PrivacyBox.exe" 'setup'
   if ($result -ne 0) { throw "PrivacyBox was not installed (code $result). Details: $env:ProgramFiles\PrivacyBox\setup-log.txt" }
+  if ($Update) { exit 0 }
   Write-Host "`nDone. Open PrivacyBox with the shortcut on the desktop and create your vault." -ForegroundColor Green
   $code = 0
 }

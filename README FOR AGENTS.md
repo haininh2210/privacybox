@@ -9,7 +9,7 @@ PrivacyBox runs personal apps (Telegram, Firefox and others) in a separate Windo
 3. Do not turn off Smart App Control, SmartScreen, antivirus or UAC, and do not remove a download warning to get past them. If one blocks the installation, stop and tell the user.
 4. Do not edit `C:\Windows\Sandboxie.ini`, the `PrivacyBox` Windows account, or the access rights of the PrivacyBox folders. Setup does all of that.
 5. Do not try to open `C:\Program Files\PrivacyBoxVault` or `C:\Program Files\PrivacyBoxData`. "Access denied" there is correct. An attempt with administrator rights raises an alert and locks the vault.
-6. If PrivacyBox is already installed, installing again closes all private apps and locks the vault. Ask the user first.
+6. If PrivacyBox is already installed, updating or installing again closes all private apps and locks the vault. Ask the user first, then follow [Update](#update).
 7. Never run `uninstall.ps1` unless the user asks for it. It can delete the vault for good.
 
 ## What is needed
@@ -73,15 +73,39 @@ None of this needs administrator rights.
 (Get-Service PrivacyBox).Status                                   # Running
 (Get-Service SbieSvc).Status                                      # Running
 Test-Path "$env:ProgramFiles\PrivacyBox\PrivacyBox.exe"           # True
-$exe = "PrivacyBox.exe", "app\PrivacyBox.exe" | Where-Object { Test-Path $_ } | Select-Object -First 1
+$exe = "app\PrivacyBox.exe", "PrivacyBox.exe" | Where-Object { Test-Path $_ } | Select-Object -First 1
 (Get-FileHash $exe).Hash -eq (Get-FileHash "$env:ProgramFiles\PrivacyBox\PrivacyBox.exe").Hash   # True
 ```
+
+## Update
+
+For a computer that already has PrivacyBox. The vault, the list of apps and the settings stay.
+
+**1. Compare.** This changes nothing. It shows the installed and the new version.
+
+```powershell
+cmd /c ".\update.cmd -Check <NUL"
+```
+
+**2. Ask the user.** Private apps are closed and the vault is locked. Windows asks for administrator rights, and at the end they click **OK** on "PrivacyBox is installed."
+
+**3. Update**, after they agree. `-Yes` skips the script's own question.
+
+```powershell
+cmd /c ".\update.cmd -Yes <NUL"
+```
+
+Unlike `install.cmd`, this waits for the result: exit code 0 means that the new version is installed and its service is running. The PrivacyBox window is closed and opened again.
+
+- In the source folder it builds the new version first, which needs the .NET 11 SDK. Add `-Pull` to get the newest source with Git before that. Only do this if the user trusts the repository, because the result runs as administrator.
+- Elsewhere it uses the `PrivacyBox.exe` next to the script.
+- A service that hangs is ended after two minutes.
 
 ## What the user does next
 
 Pass this on; you cannot do it for them.
 
-1. Open PrivacyBox with the shortcut on the desktop. After an update, first right-click its shield in the system tray and choose **Exit**.
+1. Open PrivacyBox with the shortcut on the desktop.
 2. Click **Create vault...** and choose a long password.
 3. Write the recovery key on paper. It is shown once. Without the password and the key, the data is lost.
 4. Click **Add app** and choose the `.exe` of an app that is already installed, not its installer. Microsoft Store apps are not supported.
@@ -103,6 +127,8 @@ Tell the user about these limits:
 | ... is not signed by Microsoft / is not the expected file | Do not start that file and do not remove the check. Tell the user. |
 | Sandboxie-Plus is installed, but its service is not running yet | The user restarts the computer, then run it again. |
 | These environment variables can inject code | Show the user the names. They delete them if they did not set them. |
+| The service is not responding | The user clicks that line in PrivacyBox, or **Tools > Restart service...**, and answers Yes to UAC. Private apps are closed. |
+| The vault locks each time an app is opened, and **Alerts** names a monitoring tool such as `Sysmon64.exe` | If the user knows the tool and wants to keep it, they select it in **Tools > Alerts...** and choose **Trust this program...**. Do not decide this for them. |
 | Setup asks for the Sandboxie password | The user already had one. They type it themselves. |
 | Setup asks about old, unencrypted data | It offers to delete old private app data. The user decides. |
 
