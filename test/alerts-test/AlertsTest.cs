@@ -364,6 +364,34 @@ static class AlertsTest
         Pump(800);
         Field<System.Windows.Forms.Timer>(form, "_refresh").Stop();
         var line = Field<LinkLabel>(form, "_alertLine");
+        var guard = Field<LinkLabel>(form, "_guardLine");
+        string Usable() => string.Join(" ", new[] { "_unlock", "_pause", "_lock", "_open", "_add", "_remove", "_settings", "_alertsButton" }.Select(n => (Name: n, Button: Field<ToolStripButton>(form, n))).Where(b => b.Button.Enabled && b.Button.Available).Select(b => b.Name[1..]));
+        void State(string what, Reply reply, bool installed, string usable, string action, string vault = "")
+        {
+            Call(form, "Display", installed, reply);
+            var button = Field<Button>(form, "_action");
+            var now = button.Visible ? button.Text : "";
+            Check($"{what}: usable buttons are '{usable}', big button is '{action}'", Usable() == usable && now == action && (vault.Length == 0 || Field<ToolStripStatusLabel>(form, "_vault").Text == vault));
+        }
+        State("unlocked", list, true, "pause lock add settings alertsButton", "", "Vault open");
+        State("no apps", list with { Apps = [] }, true, "pause lock add settings alertsButton", "Add app...");
+        State("locked", list with { Unlocked = false, Encrypted = "locked" }, true, "unlock settings alertsButton", "Unlock...", "Vault locked");
+        State("paused", list with { Unlocked = false, Paused = true, Message = "Because." }, true, "unlock lock settings alertsButton", "Resume...", "Vault open");
+        State("paused, service silent", Reply.Error("no connection"), true, "unlock lock settings alertsButton", "Resume...");
+        Check("the reason for the pause stays, not the connection error", Field<Label>(form, "_explain").Text.StartsWith("Because."));
+        State("no vault", list with { Unlocked = false, Encrypted = "none" }, true, "unlock settings alertsButton", "Create vault...", "No vault");
+        State("not installed", Reply.Ok with { Encrypted = "none" }, false, "", "Install...");
+        Set(form, "_loaded", false);
+        State("no answer yet", Reply.Error("no connection"), true, "", "");
+        Call(form, "Display", true, list with { GuardProblem = "x" });
+        Check("nobody watching: warning is shown", guard.Visible);
+        Call(form, "Display", true, list);
+        Check("watching again: warning is gone", !guard.Visible);
+        Set(form, "_busy", true);
+        Call(form, "Check");
+        Pump();
+        Check("busy: no self-check starts", Field<bool>(form, "_busy") && Application.OpenForms.Count == 1);
+        Set(form, "_busy", false);
         void Refresh(int alerts)
         {
             list = list with { NewAlerts = alerts };
@@ -402,18 +430,34 @@ static class AlertsTest
         Call(form, "FillTrayMenu");
         Check("no alerts: line and tray entry gone", !line.Visible && !trayMenu.Items.Cast<ToolStripItem>().Any(i => i.Text!.StartsWith("Alerts")));
 
-        var settings = Field<ContextMenuStrip>(form, "_settingsMenu");
-        Call(form, "ShowSettingsMenu");
-        var asks = settings.Items.OfType<ToolStripMenuItem>().Single(i => i.Text == "When Windows asks for administrator rights");
-        var choices = asks.DropDownItems.OfType<ToolStripMenuItem>().ToArray();
-        Check("the three choices, the current one checked", string.Join("|", choices.Select(c => c.Text + (c.Checked ? "*" : ""))) == "Pause|Lock everything*|Only warn");
-        Check("settings menu has Alerts...", settings.Items.Cast<ToolStripItem>().Any(i => i.Text == "Alerts..."));
+        SettingsForm? shown = null;
+        void InSettings(Action<SettingsForm> act)
+        {
+            using var wait = new System.Windows.Forms.Timer { Interval = 300 };
+            wait.Tick += (_, _) => { wait.Stop(); shown = Application.OpenForms.OfType<SettingsForm>().Single(); act(shown); };
+            wait.Start();
+            Call(form, "ShowSettings");
+            Pump(400);
+        }
+        string[] choices = [];
+        var chosen = "";
         ServiceClient.Sent.Clear();
-        choices[2].PerformClick();
-        settings.Close();
-        Pump(400);
-        Check("choosing sends when-uac-shows", ServiceClient.Sent.Any(r => r is { Verb: "when-uac-shows", Arg: "warn" }));
-
+        InSettings(s =>
+        {
+            var box = Field<ComboBox>(s, "_uacShows");
+            choices = [.. box.Items.Cast<object>().Select(i => i.ToString()!)];
+            chosen = box.Text;
+            Snap(s, "settings.png");
+            s.DialogResult = DialogResult.OK;
+        });
+        Check("the three choices, the current one chosen", string.Join("|", choices) == "Pause|Lock everything|Only warn" && chosen == "Lock everything");
+        Check("OK without a change sends nothing", !ServiceClient.Sent.Any(r => r.Verb.StartsWith("when-") || r.Verb == "auto-pause"));
+        InSettings(s => { Field<ComboBox>(s, "_uacShows").SelectedIndex = 2; s.DialogResult = DialogResult.Cancel; });
+        Check("Cancel sends nothing", !ServiceClient.Sent.Any(r => r.Verb.StartsWith("when-")));
+        InSettings(s => { Field<ComboBox>(s, "_uacShows").SelectedIndex = 2; Field<ComboBox>(s, "_autoPause").SelectedIndex = 0; s.DialogResult = DialogResult.OK; });
+        Check("OK sends just what was changed", string.Join("|", ServiceClient.Sent.Where(r => r.Verb != "list").Select(r => r.Verb + " " + r.Arg)) == "auto-pause 1|when-uac-shows warn");
+        Call(form, "FillMenus");
+        Check("tools menu has Alerts...", Field<ToolStripMenuItem>(form, "_toolsMenu").DropDownItems.Cast<ToolStripItem>().Any(i => i.Text == "Alerts..."));
         Refresh(2);
         ServiceClient.Sent.Clear();
         var opened = 0;

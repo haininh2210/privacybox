@@ -9,8 +9,7 @@ internal static class FileAdder
     {
         var copied = reply.Copied ?? [];
         var skipped = reply.Skipped == 0 ? "" : $"\n\n{reply.Skipped} link(s) were not copied and stay where they are.";
-        if (MessageBox.Show(owner, $"{copied.Length} file(s) copied into the vault.{skipped}\n\nDelete the originals? They are deleted for good, without the Recycle Bin.", "PrivacyBox",
-            MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        if (!Ui.Ask(owner, $"{copied.Length} {(copied.Length == 1 ? "file" : "files")} copied into the vault", $"Do you want to delete the originals? They do not go to the Recycle Bin, so this cannot be undone.{skipped}", "Delete originals", cancel: "Keep originals")) return;
         var failed = new List<string>();
         foreach (var file in copied)
         {
@@ -24,7 +23,7 @@ internal static class FileAdder
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { failed.Add(file.Path); }
         }
         foreach (var folder in chosen.Where(Directory.Exists)) RemoveEmpty(folder);
-        if (failed.Count > 0) MessageBox.Show(owner, $"{failed.Count} original(s) were not deleted, for example:\n{failed[0]}", "PrivacyBox", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        if (failed.Count > 0) Ui.Tell(owner, $"{failed.Count} original(s) were not deleted, for example:\n{failed[0]}", warning: true);
     }
 
     private static void RemoveEmpty(string folder)
@@ -49,7 +48,7 @@ internal static class FileAdder
 
     private static int Fail(string message)
     {
-        MessageBox.Show(message, "PrivacyBox", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        Ui.Tell(null, message, warning: true);
         return 1;
     }
 

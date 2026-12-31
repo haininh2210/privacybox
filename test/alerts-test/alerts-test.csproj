@@ -14,6 +14,9 @@
     <Compile Include="..\..\src\TrustedPrograms.cs" />
     <Compile Include="..\..\src\AlertsForm.cs" />
     <Compile Include="..\..\src\MainForm.cs" />
+    <Compile Include="..\..\src\Ui.cs" />
+    <Compile Include="..\..\src\SettingsForm.cs" />
+    <EmbeddedResource Include="..\..\src\PrivacyBox.ico" LogicalName="PrivacyBox.ico" />
     <Compile Include="..\..\src\GuardEvent.cs" />
     <Compile Include="..\..\src\Options.cs" />
     <Compile Include="..\..\src\Signature.cs" />

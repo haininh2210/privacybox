@@ -20,34 +20,34 @@ internal static class SelfCheck
         var list = ServiceClient.Send(new Request("list"));
         Add(list.Status == "OK", "The service is running", "The service is not responding: " + list.Message);
 
-        Add(!CanWrite(Setup.ProgramFolder), "Program files cannot be changed", "Program files CAN BE CHANGED from outside");
-        Add(list.Encrypted is "open" or "locked", list.Encrypted == "open" ? "Private data is in the encrypted vault (now open; Lock now closes it)" : "Private data is in the encrypted vault, and the vault is locked",
+        Add(!CanWrite(Setup.ProgramFolder), "Program files cannot be changed", "Program files can be changed from outside");
+        Add(list.Encrypted is "open" or "locked", list.Encrypted == "open" ? "Private data is in the encrypted vault (now open; Lock closes it)" : "Private data is in the encrypted vault, and the vault is locked",
             "There is no encrypted vault yet. It is made when you first open an app");
-        Add(!CanList(Vault.Folder), "The vault file cannot be read from outside", "The vault file CAN BE READ from outside");
-        Add(!CanList(Setup.DataFolder), "Data in the box cannot be read", "Data in the box CAN BE READ from outside");
+        Add(!CanList(Vault.Folder), "The vault file cannot be read from outside", "The vault file can be read from outside");
+        Add(!CanList(Setup.DataFolder), "Data in the box cannot be read", "Data in the box can be read from outside");
         var profile = Path.Combine(Path.GetDirectoryName(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))!, AppLauncher.Account);
-        Add(!CanList(profile), "The PrivacyBox account folder cannot be read", "The PrivacyBox account folder CAN BE READ");
+        Add(!CanList(profile), "The PrivacyBox account folder cannot be read", "The PrivacyBox account folder can be read");
 
         var cover = Sandbox.Get(AppLauncher.Box, "CoverBoxedWindows");
-        Add(cover == "y", "Capture protection is on", "Capture protection is OFF");
+        Add(cover == "y", "Capture protection is on", "Capture protection is off");
         // Writes the value that is already there, so nothing changes even if it is let through.
         Add(cover is not null && Sandbox.Set(AppLauncher.Box, "CoverBoxedWindows", cover) != 0, "Sandboxie settings are locked with a password",
-            "Sandboxie settings CAN BE CHANGED. Run Settings > Update / repair");
+            "Sandboxie settings can be changed. Run Tools > Update or repair");
 
         if (list.Encrypted == "open")
-            Add(list.GuardProblem.Length == 0, "Watching for programs that get administrator rights or open private data", "NOT watching for other programs: " + list.GuardProblem);
+            Add(list.GuardProblem.Length == 0, "Watching for programs that get administrator rights or open private data", "Not watching for other programs: " + list.GuardProblem);
 
         foreach (var app in list.Apps ?? [])
         {
             if (app.Pids.Length > 0)
             {
-                Add(!app.Pids.Any(BoxWindows.CanReadMemory), $"{app.Name}: memory cannot be read (processes: {app.Pids.Length})", $"{app.Name}: memory CAN BE READ from outside");
+                Add(!app.Pids.Any(BoxWindows.CanReadMemory), $"{app.Name}: memory cannot be read (processes: {app.Pids.Length})", $"{app.Name}: memory can be read from outside");
                 var windows = BoxWindows.Of(app.Pids);
                 if (windows.Count == 0) lines.Add(new(CheckResult.Unknown, $"{app.Name}: no open window to test screen capture"));
-                else Add(windows.All(BoxWindows.IsHidden), $"{app.Name}: windows are hidden from screen capture", $"{app.Name}: windows CAN BE CAPTURED");
+                else Add(windows.All(BoxWindows.IsHidden), $"{app.Name}: windows are hidden from screen capture", $"{app.Name}: windows can be captured");
             }
             var outside = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(app.Exe));
-            if (outside.Any(p => !app.Pids.Contains(p.Id))) lines.Add(new(CheckResult.Fail, $"{app.Name}: a copy is running OUTSIDE PrivacyBox, and that copy is not protected"));
+            if (outside.Any(p => !app.Pids.Contains(p.Id))) lines.Add(new(CheckResult.Fail, $"{app.Name}: a copy is running outside PrivacyBox, and that copy is not protected"));
             foreach (var p in outside) p.Dispose();
         }
         if (list.Apps is { } apps && apps.All(a => a.Pids.Length == 0)) lines.Add(new(CheckResult.Unknown, "No private app is open. Open one and try again to check screen capture and memory."));

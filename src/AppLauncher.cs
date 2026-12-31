@@ -450,7 +450,7 @@ internal sealed class AppLauncher : IDisposable
     /// <summary>Shown on the password screen only; the user needs it to change other Sandboxie boxes.</summary>
     public Reply ShowSandboxPassword()
     {
-        if (SandboxPassword.Load() is not { } password) return Reply.Error("PrivacyBox does not manage the Sandboxie password yet. Run Update / repair.");
+        if (SandboxPassword.Load() is not { } password) return Reply.Error("PrivacyBox does not manage the Sandboxie password yet. Run Tools > Update or repair.");
         var session = Session();
         if (Approve(session, new PromptText("Show the Sandboxie password", ["You need it only to change settings in Sandboxie-Plus yourself."], "Show")) is { } refused) return refused;
         AskPassword(session, new PromptText("Sandboxie settings password", ["Type this in Sandboxie-Plus when it asks for a password:", password], "Close", PromptKind.Show));
@@ -526,7 +526,7 @@ internal sealed class AppLauncher : IDisposable
         List<string> details = ["Publisher: " + (import.Publisher ?? "NO valid signature")];
         if (!import.InPlace) details.Add(import.Files == 1 ? "Only the .exe file was copied." : $"The whole folder was copied. Files: {import.Files}. Program files NOT from the publisher above: {import.OtherCode}.");
         if (!import.InPlace) details.Add("Add it only if you yourself just chose this app.");
-        if (import.CannotHide) details.Add("Chromium-based app: its data is protected, but its WINDOW CAN STILL BE CAPTURED.");
+        if (import.CannotHide) details.Add("Chromium-based app: its data is protected, but its windows can still be captured.");
         details.Add("File: " + Short(path));
         if (Approve(session, new PromptText($"Add {import.Name}", [.. details], "Add")) is { } refused) return refused;
 
@@ -542,7 +542,7 @@ internal sealed class AppLauncher : IDisposable
     {
         var apps = AppCatalog.Load();
         if (!apps.TryGetValue(id, out var app)) return Reply.Error("This app is not in the list.");
-        if (BoxProcesses.Running(_account, app.FullPath).Count > 0) return Reply.Error($"{app.Name} is running. Close it or click Lock now first.");
+        if (BoxProcesses.Running(_account, app.FullPath).Count > 0) return Reply.Error($"{app.Name} is running. Close it or click Lock first.");
         if (Approve(Session(), new PromptText($"Remove {app.Name} from the list", ["The app's data stays in the vault."], "Remove")) is { } refused) return refused;
 
         var below = Path.GetRelativePath(AppCatalog.AppsFolder, app.FullPath);
@@ -552,7 +552,7 @@ internal sealed class AppLauncher : IDisposable
             var copy = Path.Combine(AppCatalog.AppsFolder, below.Split('\\')[0]);
             leaving = Path.Combine(AppCatalog.AppsFolder, ".removed-" + Guid.NewGuid().ToString("N"));
             try { if (Directory.Exists(copy)) Directory.Move(copy, leaving); }
-            catch (IOException) { return Reply.Error($"{app.Name} still has files in use. Click Lock now, then remove it again."); }
+            catch (IOException) { return Reply.Error($"{app.Name} still has files in use. Click Lock, then remove it again."); }
         }
         apps.Remove(id);
         AppCatalog.Save(apps);

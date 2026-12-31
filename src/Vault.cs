@@ -197,7 +197,7 @@ internal sealed class Vault : IDisposable
         var old = new DirectoryInfo(link);
         if (old.Exists || old.Attributes != (FileAttributes)(-1))
         {
-            if (!old.Attributes.HasFlag(FileAttributes.ReparsePoint)) throw new InvalidOperationException($"{link} is an ordinary folder. Run Update / repair.");
+            if (!old.Attributes.HasFlag(FileAttributes.ReparsePoint)) throw new InvalidOperationException($"{link} is an ordinary folder. Run Tools > Update or repair.");
             Directory.Delete(link); // only the link
         }
         Tool("cmd.exe", $"/d /c mklink /J \"{link}\" \"{target}\"");

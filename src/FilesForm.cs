@@ -11,10 +11,11 @@ namespace PrivacyBox;
 internal sealed class FilesForm : Form
 {
     private readonly string _profile, _documents, _downloads, _takeOutFolder;
-    private readonly ListView _list = new() { View = View.Details, FullRowSelect = true, HideSelection = false, Dock = DockStyle.Fill, BorderStyle = BorderStyle.None };
+    private readonly ListView _list = Ui.List();
     private readonly ImageList _icons = new() { ImageSize = new Size(20, 20), ColorDepth = ColorDepth.Depth32Bit };
-    private readonly Label _where = new() { AutoSize = true, ForeColor = Color.DimGray, Margin = new Padding(4, 4, 0, 6), UseMnemonic = false };
-    private readonly Button _open, _takeOut, _delete, _up;
+    private readonly Label _where = new() { Dock = DockStyle.Top, Height = 28, Padding = new Padding(10, 0, 0, 0), TextAlign = ContentAlignment.MiddleLeft, ForeColor = Ui.Muted, UseMnemonic = false };
+    private readonly ToolStripStatusLabel _count = new();
+    private readonly ToolStripButton _open, _takeOut, _delete, _up;
     private string _folder;
 
     public FilesForm(string profile)
@@ -25,39 +26,47 @@ internal sealed class FilesForm : Form
         _takeOutFolder = Path.Combine(_documents, PrivateFiles.TakeOutName);
         _folder = _documents;
         Text = "Private files";
-        Font = new Font("Segoe UI", 10);
+        Font = new Font("Segoe UI", 9);
+        AutoScaleDimensions = new SizeF(96, 96);
+        AutoScaleMode = AutoScaleMode.Dpi;
         ClientSize = new Size(820, 480);
         MinimumSize = new Size(700, 300);
         StartPosition = FormStartPosition.CenterScreen;
-        BackColor = Color.White;
-        Icon = SystemIcons.Shield;
+        BackColor = Ui.Page;
+        Icon = Ui.AppIcon;
         _icons.Images.Add("folder", SystemIcons.GetStockIcon(StockIconId.Folder));
         _icons.Images.Add("file", SystemIcons.GetStockIcon(StockIconId.DocumentNoAssociation));
+        _list.MultiSelect = true;
         _list.SmallImageList = _icons;
         _list.Columns.Add("Name", 460);
         _list.Columns.Add("Size", 110, HorizontalAlignment.Right);
-        _list.Columns.Add("Changed", 170);
-        _list.DoubleClick += (_, _) => OpenSelected();
+        _list.Columns.Add("Date modified", 170);
+        _list.ItemActivate += (_, _) => OpenSelected();
+        _list.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Delete && _delete!.Enabled) DeleteSelected();
+            else if (e.KeyCode == Keys.Back && _up!.Enabled) _up.PerformClick();
+        };
         _list.SelectedIndexChanged += (_, _) => UpdateButtons();
 
-        _up = Command("Up", () => Go(Path.GetDirectoryName(_folder)!));
-        _open = Command("Open", OpenSelected);
-        _takeOut = Command("Move to Take out", () => OnSelected(MoveToTakeOut));
-        _delete = Command("Delete", DeleteSelected);
-        var bar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(8, 8, 8, 0) };
-        bar.Controls.AddRange([Command("Documents", () => Go(_documents)), Command("Downloads", () => Go(_downloads)), _up, _open, _takeOut, _delete, Command("Refresh", () => Go(_folder))]);
-        bar.SetFlowBreak(bar.Controls[^1], true);
-        bar.Controls.Add(_where);
-        Controls.AddRange([_list, bar]);
+        var icon = LogicalToDeviceUnits(16);
+        ToolStripButton Command(string text, string glyph, Action run) => Ui.Item<ToolStripButton>(text, glyph, icon, run, below: false);
+        _up = Command("Up", Ui.Up, () => Go(Path.GetDirectoryName(_folder)!));
+        _open = Command("Open", Ui.Open, OpenSelected);
+        _takeOut = Command("Move to Take out", Ui.TakeOut, () => OnSelected(MoveToTakeOut));
+        _delete = Command("Delete", Ui.Delete, DeleteSelected);
+        var bar = Ui.Toolbar(icon);
+        bar.Items.AddRange([Command("Documents", Ui.Documents, () => Go(_documents)), Command("Downloads", Ui.Downloads, () => Go(_downloads)), new ToolStripSeparator(), _up, Command("Refresh", Ui.Refresh, () => Go(_folder)),
+            new ToolStripSeparator(), _open, _takeOut, _delete]);
+        var body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6, 0, 0, 0) };
+        body.Controls.Add(_list);
+        var bottom = new StatusStrip { Renderer = Ui.Renderer, BackColor = Ui.Bar };
+        bottom.Items.Add(_count);
+        Controls.AddRange([body, _where, bar, bottom]);
+        Load += (_, _) => Ui.FitColumns(_list, scale: true);
+        _list.SizeChanged += (_, _) => { if (_list.IsHandleCreated) _list.BeginInvoke(() => Ui.FitColumns(_list, scale: false)); };
         Shown += (_, _) => Go(_documents);
         Activated += (_, _) => Go(_folder);
-    }
-
-    private static Button Command(string text, Action run)
-    {
-        var button = new Button { Text = text, AutoSize = true, MinimumSize = new Size(70, 32), Margin = new Padding(2), FlatStyle = FlatStyle.System };
-        button.Click += (_, _) => run();
-        return button;
     }
 
     private void Go(string folder)
@@ -78,6 +87,7 @@ internal sealed class FilesForm : Form
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Tell(e.Message); }
         _where.Text = Path.GetRelativePath(_profile, _folder) + (_folder == _takeOutFolder ? ": use \"Take files out\" in the PrivacyBox window to move these files out of the vault" : "");
+        _count.Text = _list.Items.Count == 1 ? "1 item" : $"{_list.Items.Count} items";
         UpdateButtons();
     }
 
@@ -92,7 +102,7 @@ internal sealed class FilesForm : Form
         _up.Enabled = _folder != _documents && _folder != _downloads;
     }
 
-    private void Tell(string text) => MessageBox.Show(this, text, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+    private void Tell(string text) => Ui.Tell(this, text, warning: true);
 
     private void OnSelected(Action<string> act)
     {
@@ -112,7 +122,7 @@ internal sealed class FilesForm : Form
 
     private void DeleteSelected()
     {
-        if (MessageBox.Show(this, $"Delete {_list.SelectedItems.Count} item(s) for good? There is no Recycle Bin here.", Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        if (!Ui.Ask(this, _list.SelectedItems.Count == 1 ? "Delete this item?" : $"Delete {_list.SelectedItems.Count} items?", "There is no Recycle Bin here, so this cannot be undone.", "Delete", TaskDialogIcon.Warning)) return;
         OnSelected(path =>
         {
             if (Directory.Exists(path)) Directory.Delete(path, recursive: true);
@@ -134,7 +144,7 @@ internal sealed class FilesForm : Form
                 Preview(path, new PictureBox { Image = new Bitmap(picture), SizeMode = PictureBoxSizeMode.Zoom });
             }
             else if (Path.GetExtension(path).ToLowerInvariant() is ".txt" or ".log" or ".md" or ".csv" or ".json" or ".xml" or ".ini" && new FileInfo(path).Length < 5 << 20)
-                Preview(path, new TextBox { Text = File.ReadAllText(path).ReplaceLineEndings(), Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = true, BackColor = Color.White });
+                Preview(path, new TextBox { Text = File.ReadAllText(path).ReplaceLineEndings(), Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = true, BackColor = Ui.Page });
             else
                 using (Process.Start(new ProcessStartInfo(path) { UseShellExecute = true })) { }
         }
@@ -145,7 +155,7 @@ internal sealed class FilesForm : Form
     private void Preview(string path, Control content)
     {
         content.Dock = DockStyle.Fill;
-        var window = new Form { Text = Path.GetFileName(path), ClientSize = new Size(900, 640), StartPosition = FormStartPosition.CenterParent, Icon = Icon, Font = Font, BackColor = Color.White };
+        var window = new Form { Text = Path.GetFileName(path), ClientSize = new Size(900, 640), StartPosition = FormStartPosition.CenterParent, Icon = Icon, Font = Font, BackColor = Ui.Page };
         window.Controls.Add(content);
         window.FormClosed += (_, _) => { (content as PictureBox)?.Image?.Dispose(); window.Dispose(); };
         window.Show(this);

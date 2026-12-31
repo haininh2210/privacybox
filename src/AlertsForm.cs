@@ -6,11 +6,11 @@ internal sealed class AlertsForm : Form
 {
     private readonly Func<Request, Task<Reply>> _send;
     private readonly TabControl _tabs = new() { Dock = DockStyle.Fill };
-    private readonly ListView _alerts = NewList(), _trusted = NewList();
-    private readonly TextBox _details = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, BorderStyle = BorderStyle.None, BackColor = Color.White, Dock = DockStyle.Fill };
+    private readonly ListView _alerts = Ui.List(), _trusted = Ui.List();
+    private readonly TextBox _details = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, BorderStyle = BorderStyle.None, BackColor = Ui.Page, Dock = DockStyle.Fill };
     private readonly Panel _below = new() { Dock = DockStyle.Bottom, Height = 230, Padding = new Padding(10, 10, 4, 4) };
     private readonly Label _noAlerts = Hint("No alerts."), _noTrusted = Hint("No trusted programs.");
-    private readonly Label _note = new() { AutoSize = true, ForeColor = Color.SeaGreen, Margin = new Padding(8, 9, 0, 0), UseMnemonic = false };
+    private readonly Label _note = new() { AutoSize = true, ForeColor = Ui.Good, Margin = new Padding(8, 9, 0, 0), UseMnemonic = false };
     private readonly Button _trust, _untrust;
     private readonly ToolTip _paths = new();
     private AlertEntry[] _entries = [];
@@ -21,14 +21,14 @@ internal sealed class AlertsForm : Form
     {
         _send = send;
         Text = "Alerts";
-        Font = new Font("Segoe UI", 10);
+        Font = new Font("Segoe UI", 9);
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(1040, 620);
+        ClientSize = new Size(980, 580);
         MinimumSize = new Size(900, 540);
         StartPosition = FormStartPosition.CenterParent;
-        BackColor = Color.White;
-        Icon = SystemIcons.Shield;
+        BackColor = Ui.Page;
+        Icon = Ui.AppIcon;
         ShowInTaskbar = false;
         MinimizeBox = false;
 
@@ -46,7 +46,7 @@ internal sealed class AlertsForm : Form
         foreach (var list in new[] { _alerts, _trusted })
         {
             // Afterwards: resizing a column while the list is being resized can leave a scroll bar behind.
-            list.SizeChanged += (_, _) => { if (list.IsHandleCreated) list.BeginInvoke(() => Stretch(list)); };
+            list.SizeChanged += (_, _) => { if (list.IsHandleCreated) list.BeginInvoke(() => Ui.FitColumns(list, scale: false)); };
             // Over any column: the list's own tips only appear over the first one.
             list.MouseMove += (_, e) =>
             {
@@ -66,7 +66,7 @@ internal sealed class AlertsForm : Form
 
         var explain = new Label
         {
-            Dock = DockStyle.Top, Height = 52, Padding = new Padding(8, 8, 8, 0), ForeColor = Color.DimGray,
+            Dock = DockStyle.Top, Height = 52, Padding = new Padding(8, 8, 8, 0), ForeColor = Ui.Muted,
             Text = "A signed program stays trusted after updates from the same publisher. A program without a signature is trusted only as the exact file it was, so trust it again after an update.",
         };
         var trustedBar = Bar();
@@ -75,7 +75,11 @@ internal sealed class AlertsForm : Form
         trustedPage.Controls.AddRange([_trusted, _noTrusted, explain, trustedBar]);
 
         _tabs.TabPages.AddRange([alertPage, trustedPage]);
-        Controls.Add(_tabs);
+        var close = Ui.Button("Close", Close);
+        CancelButton = close;
+        var body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(10, 10, 10, 10) };
+        body.Controls.Add(_tabs);
+        Controls.AddRange([body, Ui.Footer(close)]);
         Shown += (_, _) => ShowNewest();
         Activated += (_, _) => Reload();
     }
@@ -149,26 +153,17 @@ internal sealed class AlertsForm : Form
 
     private static DateTime Local(DateTime time) => time.Kind == DateTimeKind.Utc ? time.ToLocalTime() : time;
 
-    private static ListView NewList() => new() { View = View.Details, FullRowSelect = true, MultiSelect = false, HideSelection = false, Dock = DockStyle.Fill, BorderStyle = BorderStyle.None };
+    private static Label Hint(string text) => new() { Text = text, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, ForeColor = Ui.Muted, Font = new Font("Segoe UI", 11), Visible = false };
 
-    private static Label Hint(string text) => new() { Text = text, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, ForeColor = Color.DimGray, Font = new Font("Segoe UI", 11), Visible = false };
-
-    private static TabPage Page(string title) => new(title) { BackColor = Color.White };
+    private static TabPage Page(string title) => new(title) { BackColor = Ui.Page };
 
     private static FlowLayoutPanel Bar() => new() { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(8, 4, 8, 6) };
 
     private static Button Command(string text, Action run)
     {
-        var button = new Button { Text = text, AutoSize = true, MinimumSize = new Size(70, 32), Margin = new Padding(2), FlatStyle = FlatStyle.System };
+        var button = new Button { Text = text, AutoSize = true, MinimumSize = new Size(88, 28), Margin = new Padding(2), FlatStyle = FlatStyle.System };
         button.Click += (_, _) => run();
         return button;
-    }
-
-    /// <summary>The last column takes what is left, so that long texts are not cut while there is room.</summary>
-    private static void Stretch(ListView list)
-    {
-        var rest = list.Width - SystemInformation.GetVerticalScrollBarWidthForDpi(list.DeviceDpi) - list.Columns.Cast<ColumnHeader>().SkipLast(1).Sum(c => c.Width);
-        list.Columns[^1].Width = Math.Max(list.LogicalToDeviceUnits(150), rest - 4);
     }
 
     private static void Fill(ListView list, IEnumerable<ListViewItem> items)
@@ -242,18 +237,13 @@ internal sealed class AlertsForm : Form
         _note.Text = "";
         var reply = await Ask(request);
         if (reply?.Status == "OK") _note.Text = done;
-        else if (reply?.Status == "ERROR") MessageBox.Show(this, reply.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        else if (reply?.Status == "ERROR") Ui.Tell(this, reply.Message, warning: true);
     }
 
     protected override void OnLoad(EventArgs e)
     {
         base.OnLoad(e);
-        // Column widths are not scaled with the rest of the window.
-        foreach (var list in new[] { _alerts, _trusted })
-        {
-            foreach (ColumnHeader column in list.Columns) column.Width = LogicalToDeviceUnits(column.Width);
-            Stretch(list);
-        }
+        foreach (var list in new[] { _alerts, _trusted }) Ui.FitColumns(list, scale: true);
     }
 
     protected override void Dispose(bool disposing)

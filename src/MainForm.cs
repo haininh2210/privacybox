@@ -6,22 +6,31 @@ namespace PrivacyBox;
 /// <summary>The management window. It runs with the user's ordinary rights and only sends requests; the service decides.</summary>
 internal sealed class MainForm : Form
 {
-    private readonly ListView _apps = new() { View = View.Details, FullRowSelect = true, MultiSelect = false, HideSelection = false, Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, Font = new Font("Segoe UI", 11) };
-    private readonly ImageList _icons = new() { ImageSize = new Size(32, 32), ColorDepth = ColorDepth.Depth32Bit };
-    private readonly Label _status = new() { AutoSize = true, ForeColor = Color.DimGray, Margin = new Padding(2, 0, 0, 0) };
-    private readonly LinkLabel _alertLine = new() { AutoSize = true, Visible = false, LinkColor = Color.Firebrick, ActiveLinkColor = Color.Firebrick, VisitedLinkColor = Color.Firebrick, Margin = new Padding(2, 6, 0, 0) };
-    private readonly Label _hint = new() { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, ForeColor = Color.DimGray, Font = new Font("Segoe UI", 11) };
-    private readonly Button _unlock, _open, _add, _remove, _files, _pause, _lock, _settings, _setup;
-    private readonly ContextMenuStrip _trayMenu = new();
+    private readonly ListView _apps = Ui.List();
+    private readonly ImageList _icons = new() { ImageSize = new Size(24, 24), ColorDepth = ColorDepth.Depth32Bit };
+    private readonly Panel _banner = new() { Dock = DockStyle.Top, Height = 32, BackColor = Ui.Notice, Visible = false };
+    private readonly LinkLabel _alertLine = new() { AutoSize = true, Visible = false, LinkColor = Ui.Bad, ActiveLinkColor = Ui.Bad, VisitedLinkColor = Ui.Bad, Margin = new Padding(0, 0, 16, 0) };
+    private readonly LinkLabel _guardLine = new() { AutoSize = true, Visible = false, LinkColor = Ui.Bad, ActiveLinkColor = Ui.Bad, VisitedLinkColor = Ui.Bad, Text = "Not watching for other programs. Run the self-check." };
+    // Shown instead of the list while there is nothing to list.
+    private readonly TableLayoutPanel _state = new() { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6 };
+    private readonly PictureBox _picture = new() { SizeMode = PictureBoxSizeMode.AutoSize, Anchor = AnchorStyles.None };
+    private readonly Label _hint = new() { AutoSize = true, Anchor = AnchorStyles.None, Font = new Font("Segoe UI Semibold", 13), Margin = new Padding(0, 10, 0, 2) };
+    private readonly Label _explain = new() { AutoSize = true, Anchor = AnchorStyles.None, ForeColor = Ui.Muted, TextAlign = ContentAlignment.MiddleCenter, UseMnemonic = false };
+    private readonly Button _action = Ui.Button("");
+    private readonly ToolStripStatusLabel _status = new() { Spring = true, TextAlign = ContentAlignment.MiddleLeft }, _count = Pane(), _pauseTime = Pane(), _vault = Pane();
+    private readonly ToolStrip _toolbar;
+    private readonly ToolStripButton _unlock, _pause, _lock, _open, _add, _remove, _alertsButton, _settings;
+    private readonly ToolStripDropDownButton _files;
+    private readonly ToolStripMenuItem _fileMenu = new("&File"), _appMenu = new("&App"), _toolsMenu = new("&Tools"), _helpMenu = new("&Help");
+    private readonly ContextMenuStrip _trayMenu = new(), _listMenu = new();
     private readonly NotifyIcon _tray;
     private readonly System.Windows.Forms.Timer _refresh = new() { Interval = 3000 };
     private AppState[] _known = [];
-    private readonly ContextMenuStrip _filesMenu = new(), _settingsMenu = new();
-    private bool _installed, _busy, _quit, _paused, _unlocked, _hasVault;
+    private bool _installed, _loaded, _busy, _quit, _paused, _unlocked, _hasVault;
     private int _autoPause;
-    private string _whenWindowsLocks = "", _whenUacShows = "";
+    private string _whenWindowsLocks = "", _whenUacShows = "", _whyPaused = "", _shownPicture = "";
     private int _newAlerts;
-    private bool _balloonDue;
+    private bool _balloonDue, _guardProblem;
     private string? _newestAlert;
     private long _nextBalloon;
     private AlertsForm? _alerts;
@@ -29,46 +38,80 @@ internal sealed class MainForm : Form
     public MainForm()
     {
         Text = "PrivacyBox";
-        Font = new Font("Segoe UI", 10);
+        Font = new Font("Segoe UI", 9);
+        AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(760, 500);
-        MinimumSize = new Size(640, 540);
+        ClientSize = new Size(760, 480);
+        MinimumSize = new Size(680, 420);
         StartPosition = FormStartPosition.CenterScreen;
-        BackColor = Color.White;
-        Icon = SystemIcons.Shield;
+        BackColor = Ui.Page;
+        Icon = Ui.AppIcon;
 
         _apps.SmallImageList = _icons;
-        _apps.Columns.Add("App", 250);
-        _apps.Columns.Add("Status", 110);
+        _apps.Columns.Add("App", 300);
+        _apps.Columns.Add("Status", 120);
         _apps.Columns.Add("Screen capture", 180);
-        _apps.DoubleClick += (_, _) => OpenSelected();
+        _apps.ItemActivate += (_, _) => OpenSelected();
         _apps.SelectedIndexChanged += (_, _) => UpdateButtons();
+        _apps.SizeChanged += (_, _) => { if (_apps.IsHandleCreated) _apps.BeginInvoke(() => Ui.FitColumns(_apps, scale: false)); };
+        _apps.ContextMenuStrip = _listMenu;
+        _listMenu.Renderer = _trayMenu.Renderer = Ui.Renderer;
+        _listMenu.Items.Add(""); // an empty menu would not open
+        _listMenu.Opening += (_, e) => { e.Cancel = Selected is null; FillListMenu(); };
 
-        _unlock = Command("Unlock", () => Send(new Request("unlock")));
-        _open = Command("Open", OpenSelected);
-        _add = Command("Add app...", AddApp);
-        _remove = Command("Remove from list", RemoveSelected);
-        _files = Command("Private files...", ShowFilesMenu);
-        _pause = Command("Pause", () => Send(new Request("pause")));
-        _lock = Command("Lock now", LockAll);
-        _settings = Command("Settings...", ShowSettingsMenu);
-        _setup = Command("Install", InstallOrUpdate);
+        var icon = LogicalToDeviceUnits(24);
+        _toolbar = Ui.Toolbar(icon);
+        _unlock = Ui.Item<ToolStripButton>("Unlock", Ui.Unlock, icon, Unlock);
+        _pause = Ui.Item<ToolStripButton>("Pause", Ui.Pause, icon, Pause);
+        _lock = Ui.Item<ToolStripButton>("Lock", Ui.Lock, icon, LockAll);
+        _open = Ui.Item<ToolStripButton>("Open", Ui.Open, icon, OpenSelected);
+        _add = Ui.Item<ToolStripButton>("Add app", Ui.Add, icon, AddApp);
+        _remove = Ui.Item<ToolStripButton>("Remove", Ui.Remove, icon, RemoveSelected);
+        _files = Ui.Item<ToolStripDropDownButton>("Private files", Ui.Files, icon);
+        _files.DropDownItems.AddRange([.. FileCommands()]);
+        _alertsButton = Ui.Item<ToolStripButton>("Alerts", Ui.Alerts, icon, ShowAlerts);
+        _settings = Ui.Item<ToolStripButton>("Settings", Ui.Settings, icon, ShowSettings);
+        _alertsButton.Alignment = _settings.Alignment = ToolStripItemAlignment.Right;
+        _toolbar.Items.AddRange([_unlock, _pause, _lock, new ToolStripSeparator(), _open, _add, _remove, new ToolStripSeparator(), _files, _settings, _alertsButton]);
 
-        var side = new FlowLayoutPanel { Dock = DockStyle.Right, FlowDirection = FlowDirection.TopDown, WrapContents = false, Width = 190, Padding = new Padding(10, 8, 10, 8), BackColor = Color.FromArgb(246, 247, 249) };
-        side.Controls.AddRange([_unlock, _open, _add, _remove, _files, _pause, _lock, _settings, _setup]);
-        var top = new FlowLayoutPanel { Dock = DockStyle.Top, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Padding = new Padding(14, 12, 14, 10) };
-        top.Controls.AddRange([new Label { Text = "PrivacyBox", AutoSize = true, Font = new Font("Segoe UI Semibold", 16) }, _status, _alertLine]);
+        var menu = new MenuStrip { Dock = DockStyle.Top, Renderer = Ui.Renderer, BackColor = Ui.Page, Padding = new Padding(4, 2, 0, 2) };
+        menu.Items.AddRange([_fileMenu, _appMenu, _toolsMenu, _helpMenu]);
+        foreach (var part in new[] { _fileMenu, _appMenu, _toolsMenu }) part.DropDownOpening += (_, _) => FillMenus();
+        _helpMenu.DropDownItems.Add("&About PrivacyBox", null, (_, _) => Ui.About(this));
+        MainMenuStrip = menu;
+        FillMenus();
+
+        var lines = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Padding = new Padding(12, 8, 0, 0) };
+        lines.Controls.AddRange([_alertLine, _guardLine]);
+        _banner.Controls.Add(lines);
         _alertLine.LinkClicked += (_, _) => ShowAlerts();
-        var center = new Panel { Dock = DockStyle.Fill, Padding = new Padding(14, 0, 8, 10) };
-        center.Controls.AddRange([_apps, _hint]);
-        Controls.AddRange([center, side, top]);
+        _guardLine.LinkClicked += (_, _) => Check();
 
-        _tray = new NotifyIcon { Icon = SystemIcons.Shield, Text = "PrivacyBox", Visible = true, ContextMenuStrip = _trayMenu };
+        _state.RowStyles.Add(new RowStyle(SizeType.Percent, 45));
+        for (var i = 0; i < 4; i++) _state.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        _state.RowStyles.Add(new RowStyle(SizeType.Percent, 55));
+        _action.Anchor = AnchorStyles.None;
+        _action.Margin = new Padding(0, 16, 0, 0);
+        _action.Visible = false;
+        _action.Click += (_, _) => { if (!_installed) InstallOrUpdate(); else if (_unlocked) AddApp(); else Unlock(); };
+        _state.Controls.Add(_picture, 0, 1);
+        _state.Controls.Add(_hint, 0, 2);
+        _state.Controls.Add(_explain, 0, 3);
+        _state.Controls.Add(_action, 0, 4);
+
+        var center = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6, 4, 0, 0) };
+        center.Controls.AddRange([_apps, _state]);
+        var bottom = new StatusStrip { Renderer = Ui.Renderer, BackColor = Ui.Bar, ShowItemToolTips = true };
+        bottom.Items.AddRange([_status, _count, _pauseTime, _vault]);
+        Controls.AddRange([center, _banner, _toolbar, menu, bottom]);
+
+        _tray = new NotifyIcon { Icon = Ui.AppIcon, Text = "PrivacyBox", Visible = true, ContextMenuStrip = _trayMenu };
         _tray.DoubleClick += (_, _) => BringBack();
         _tray.BalloonTipClicked += (_, _) => ShowAlerts();
         _trayMenu.Items.Add("PrivacyBox");
         _trayMenu.Opening += (_, _) => FillTrayMenu();
 
+        UpdateButtons();
         AllowDrop = true;
         DragEnter += (_, e) => e.Effect = _installed && !_busy && e.Data?.GetDataPresent(DataFormats.FileDrop) == true ? DragDropEffects.Copy : DragDropEffects.None;
         // Later, so that Explorer is not kept waiting while the password is typed.
@@ -93,28 +136,69 @@ internal sealed class MainForm : Form
         RefreshList();
     }
 
-    private static Button Command(string text, Action run)
-    {
-        var button = new Button { Text = text, Width = 168, Height = 36, Margin = new Padding(0, 0, 0, 8), FlatStyle = FlatStyle.System };
-        button.Click += (_, _) => run();
-        return button;
-    }
+    private static ToolStripStatusLabel Pane() => new() { BorderSides = ToolStripStatusLabelBorderSides.Left, BorderStyle = Border3DStyle.Etched, Padding = new Padding(6, 0, 6, 0) };
 
     private AppState? Selected => _apps.SelectedItems is [ListViewItem item] ? _known.FirstOrDefault(a => a.Id == item.Name) : null;
 
-    /// <summary>While locked or paused, only what still makes sense is there.</summary>
+    /// <summary>The buttons stay where they are; what makes no sense now is grey.</summary>
     private void UpdateButtons()
     {
-        var ready = _installed && !_busy;
-        _unlock.Text = !_hasVault ? "Create vault" : _paused ? "Resume" : "Unlock";
-        _unlock.Visible = _installed && !_unlocked;
-        _open.Visible = _add.Visible = _remove.Visible = _files.Visible = _pause.Visible = _installed && _unlocked;
-        _lock.Visible = _installed && (_unlocked || _paused);
-        _settings.Visible = _installed;
-        _setup.Visible = !_installed;
-        _open.Enabled = _remove.Enabled = ready && Selected is not null;
-        _unlock.Enabled = _add.Enabled = _files.Enabled = _pause.Enabled = _lock.Enabled = _settings.Enabled = ready;
-        _setup.Enabled = !_busy;
+        var ready = _installed && _loaded && !_busy;
+        _unlock.Text = UnlockText;
+        _unlock.Visible = !_unlocked;
+        _pause.Visible = _unlocked;
+        _open.Enabled = _remove.Enabled = ready && _unlocked && Selected is not null;
+        _add.Enabled = _files.Enabled = _pause.Enabled = ready && _unlocked;
+        _lock.Enabled = ready && (_unlocked || _paused);
+        _unlock.Enabled = _settings.Enabled = _alertsButton.Enabled = ready;
+        _action.Enabled = !_busy;
+    }
+
+    private string UnlockText => !_hasVault ? "Create vault" : _paused ? "Resume" : "Unlock";
+
+    private static ToolStripMenuItem Entry(string text, Action run, bool enabled = true, Keys keys = Keys.None)
+    {
+        var item = new ToolStripMenuItem(text, null, (_, _) => run()) { Enabled = enabled };
+        if (keys != Keys.None) item.ShortcutKeys = keys;
+        return item;
+    }
+
+    private ToolStripMenuItem[] FileCommands() =>
+        [Entry("Open private files", () => Send(new Request("files"))), Entry("Add files...", AddFiles), Entry("Take files out...", () => Send(new Request("export"), "{0}"))];
+
+    private void FillMenus()
+    {
+        var ready = _installed && _loaded && !_busy;
+        var open = ready && _unlocked;
+        void Fill(ToolStripMenuItem menu, params ToolStripItem[] items)
+        {
+            menu.DropDownItems.Clear();
+            menu.DropDownItems.AddRange(items);
+        }
+        var files = FileCommands();
+        foreach (var item in files) item.Enabled = open;
+        Fill(_fileMenu, [_unlocked ? Entry("Pause", Pause, ready) : Entry(UnlockText, Unlock, ready), Entry("Lock", LockAll, ready && (_unlocked || _paused)),
+            new ToolStripSeparator(), .. files, new ToolStripSeparator(), Entry("Exit", Exit)]);
+        Fill(_appMenu, Entry("Open", OpenSelected, open && Selected is not null), new ToolStripSeparator(), Entry("Add app...", AddApp, open), Entry("Remove from list", RemoveSelected, open && Selected is not null));
+        Fill(_toolsMenu, Entry("Alerts...", ShowAlerts, ready), Entry("Self-check...", Check, !_busy), Entry("Update or repair...", InstallOrUpdate, !_busy), new ToolStripSeparator(),
+            Entry("Change password...", () => Send(new Request("password"), "{0}"), ready && _hasVault), Entry("Show Sandboxie password...", () => Send(new Request("sandbox-password")), ready),
+            new ToolStripSeparator(), Entry("Settings...", ShowSettings, ready));
+    }
+
+    private void FillListMenu()
+    {
+        _listMenu.Items.Clear();
+        _listMenu.Items.AddRange([Entry("Open", OpenSelected, _open.Enabled), Entry("Remove from list", RemoveSelected, _remove.Enabled)]);
+    }
+
+    private void Unlock() => Send(new Request("unlock"));
+
+    private void Pause() => Send(new Request("pause"));
+
+    private void Exit()
+    {
+        _quit = true;
+        Close();
     }
 
     private async void RefreshList()
@@ -123,28 +207,55 @@ internal sealed class MainForm : Form
         // The service answers one request at a time, so a short wait is enough and never holds the window.
         var (installed, reply) = await Task.Run(() => Setup.ServiceInstalled ? (true, ServiceClient.Send(new Request("list"), 1000)) : (false, Reply.Ok));
         if (IsDisposed || _busy) return;
+        Display(installed, reply);
+    }
+
+    private void Display(bool installed, Reply reply)
+    {
         _installed = installed;
-        if (reply.Status == "OK")
+        var answered = reply.Status == "OK";
+        if (answered)
         {
+            _loaded = true;
             _paused = reply.Paused;
+            _whyPaused = reply.Message;
             _unlocked = reply.Unlocked;
             _hasVault = reply.Encrypted != "none";
             _autoPause = reply.AutoPauseMinutes;
             _whenWindowsLocks = reply.WhenWindowsLocks;
             _whenUacShows = reply.WhenUacShows;
+            _guardProblem = reply.GuardProblem.Length > 0;
             NoteAlerts(reply.NewAlerts, reply.NewestAlert);
             Show(reply.Apps ?? []);
         }
-        _status.Text = !installed ? "Not installed. Click Install to start."
-            : reply.Status != "OK" ? "The service is not responding yet."
-            : !_hasVault ? "Create the vault to begin. You choose one password, and it opens everything here."
-            : _paused ? (reply.Message.Length > 0 ? reply.Message : "Paused.") + " Private apps are frozen and hidden."
-            : !_unlocked ? "Locked. Everything in the vault is encrypted."
-            : (_autoPause == 0 ? "Unlocked until you pause or lock." : $"Unlocked. Pauses after {_autoPause} min without use.") + "\nDrop files or folders here to add them to the vault.";
-        if (reply.GuardProblem.Length > 0) _status.Text += "\nNot watching for other programs. See Settings > Self-check.";
-        _hint.Text = !installed ? "" : !_hasVault ? "No vault yet" : _paused ? "Paused" : !_unlocked ? "Locked" : "No apps yet. Click Add app to choose an .exe file.";
+        _guardLine.Visible = _guardProblem;
+        _banner.Visible = _newAlerts > 0 || _guardProblem;
+        _status.Text = !installed ? "Not installed" : !answered ? "The service is not responding yet" : _unlocked ? "Ready. Drop files here to add them to the vault." : _paused ? "Paused" : _hasVault ? "Locked" : "Ready";
+        var running = _known.Count(a => a.Pids.Length > 0);
+        _count.Text = $"{_known.Length} {(_known.Length == 1 ? "app" : "apps")}, {running} running";
+        _pauseTime.Text = _autoPause == 0 ? "Auto-pause off" : $"Auto-pause: {_autoPause} min";
+        _vault.Text = !_hasVault ? "No vault" : _unlocked || _paused ? "Vault open" : "Vault locked";
+        _count.Visible = _pauseTime.Visible = _vault.Visible = installed && answered;
+
+        var (picture, title, text, action) = !installed ? (Ui.Settings, "PrivacyBox is not set up yet", "Setup needs administrator rights and takes about a minute.", "Install...")
+            : !_loaded ? (Ui.Unknown, "Waiting for the PrivacyBox service", "This can take a moment after Windows starts.", "")
+            : !_hasVault ? (Ui.Lock, "Create your vault", "The vault keeps private apps and files encrypted. One password opens all of it.", "Create vault...")
+            : _paused ? (Ui.Pause, "Paused", (_whyPaused.Length > 0 ? _whyPaused + "\n" : "") + "Private apps are hidden and frozen. They continue where they were.", "Resume...")
+            : !_unlocked ? (Ui.Lock, "Locked", "Private apps are closed and their data is encrypted.", "Unlock...")
+            : (Ui.Apps, "No private apps yet", "Choose the .exe file of an app that is already on this computer.", "Add app...");
+        if (_shownPicture != picture)
+        {
+            _shownPicture = picture;
+            var old = _picture.Image;
+            _picture.Image = Ui.Glyph(picture, LogicalToDeviceUnits(48), Ui.Accent);
+            old?.Dispose();
+        }
+        _hint.Text = title;
+        _explain.Text = text;
+        _action.Text = action;
+        _action.Visible = action.Length > 0;
         _apps.Visible = _unlocked && _known.Length > 0;
-        _hint.Visible = !_apps.Visible;
+        _state.Visible = !_apps.Visible;
         UpdateButtons();
     }
 
@@ -170,9 +281,9 @@ internal sealed class MainForm : Form
             var item = _apps.Items[app.Id]!;
             var windows = BoxWindows.Of(app.Pids);
             var (text, color) = windows.Count > 0
-                ? windows.All(BoxWindows.IsHidden) ? ("Hidden", Color.SeaGreen) : ("CAN BE CAPTURED", Color.Firebrick)
-                : app.CannotHide ? ("Cannot be hidden", Color.Firebrick) : ("Will be hidden", Color.DimGray);
-            Put(item.SubItems[1], app.Pids.Length == 0 ? "Closed" : _paused ? "Paused" : "Running", app.Pids.Length > 0 ? Color.SeaGreen : Color.DimGray);
+                ? windows.All(BoxWindows.IsHidden) ? ("Blocked", Ui.Good) : ("Not blocked", Ui.Bad)
+                : app.CannotHide ? ("Cannot be blocked", Ui.Bad) : ("Blocked when open", Ui.Muted);
+            Put(item.SubItems[1], app.Pids.Length == 0 ? "Closed" : _paused ? "Paused" : "Running", app.Pids.Length > 0 ? SystemColors.WindowText : Ui.Muted);
             Put(item.SubItems[2], text, color);
         }
         _apps.EndUpdate();
@@ -208,28 +319,19 @@ internal sealed class MainForm : Form
         Send(new Request("add", pick.FileName, whole), "Added {0}. The app's old data was not moved over, so you need to sign in again in PrivacyBox.");
     }
 
-    private void ShowSettingsMenu()
+    private async void ShowSettings()
     {
-        _settingsMenu.Items.Clear();
-        var pause = new ToolStripMenuItem("Pause automatically");
-        foreach (var minutes in new[] { 1, 5, 10, 15, 30, 60, 0 })
-            pause.DropDownItems.Add(new ToolStripMenuItem(minutes == 0 ? "Never" : $"After {minutes} min without use", null, (_, _) => Send(new Request("auto-pause", minutes.ToString()))) { Checked = minutes == _autoPause });
-        _settingsMenu.Items.Add(pause);
-        var locks = new ToolStripMenuItem("When Windows locks");
-        foreach (var (what, label) in new[] { (Options.Lock, "Lock everything"), (Options.Pause, "Only pause"), (Options.Nothing, "Do nothing") })
-            locks.DropDownItems.Add(new ToolStripMenuItem(label, null, (_, _) => Send(new Request("when-windows-locks", what))) { Checked = what == _whenWindowsLocks });
-        _settingsMenu.Items.Add(locks);
-        var asks = new ToolStripMenuItem("When Windows asks for administrator rights");
-        foreach (var (what, label) in new[] { (Options.Pause, "Pause"), (Options.Lock, "Lock everything"), (Options.Warn, "Only warn") })
-            asks.DropDownItems.Add(new ToolStripMenuItem(label, null, (_, _) => Send(new Request("when-uac-shows", what))) { Checked = what == _whenUacShows });
-        _settingsMenu.Items.Add(asks);
-        _settingsMenu.Items.Add("Alerts...", null, (_, _) => ShowAlerts());
-        _settingsMenu.Items.Add("Change password...", null, (_, _) => Send(new Request("password"), "{0}"));
-        _settingsMenu.Items.Add("Show Sandboxie password...", null, (_, _) => Send(new Request("sandbox-password")));
-        _settingsMenu.Items.Add(new ToolStripSeparator());
-        _settingsMenu.Items.Add("Self-check", null, (_, _) => Check());
-        _settingsMenu.Items.Add("Update / repair", null, (_, _) => InstallOrUpdate());
-        _settingsMenu.Show(_settings, new Point(0, _settings.Height));
+        using var form = new SettingsForm(_autoPause, _whenWindowsLocks, _whenUacShows);
+        if (form.ShowDialog(this) != DialogResult.OK) return;
+        var changes = form.Changes;
+        for (var i = 0; i < changes.Length; i++)
+        {
+            var busy = _busy; // something was started from the tray meanwhile
+            if ((await SendAsync(changes[i], "")).Status == "OK") continue;
+            var left = changes.Length - i;
+            if (busy || left > 1) Ui.Tell(this, (left == 1 ? "1 change was not saved." : $"{left} changes were not saved.") + (busy ? " PrivacyBox was busy with something else." : ""), warning: true);
+            return;
+        }
     }
 
     /// <summary>The red line, and a balloon for each newest alert, also when a program has marked it as seen: at most one every 30 seconds, a later one waits.</summary>
@@ -275,15 +377,6 @@ internal sealed class MainForm : Form
     private Task<Reply> SendForAlerts(Request request) =>
         _busy ? Task.FromResult(Reply.Error("PrivacyBox is busy with something else. Try again in a moment.")) : SendAsync(request, "", tellError: false);
 
-    private void ShowFilesMenu()
-    {
-        _filesMenu.Items.Clear();
-        _filesMenu.Items.Add("Open private files", null, (_, _) => Send(new Request("files")));
-        _filesMenu.Items.Add("Add files...", null, (_, _) => AddFiles());
-        _filesMenu.Items.Add("Take files out...", null, (_, _) => Send(new Request("export"), "{0}"));
-        _filesMenu.Show(_files, new Point(0, _files.Height));
-    }
-
     private void AddFiles()
     {
         using var pick = new OpenFileDialog { Title = "Choose files to add to the vault", Filter = "All files (*.*)|*.*", CheckFileExists = true, Multiselect = true };
@@ -297,7 +390,7 @@ internal sealed class MainForm : Form
 
     private async void LockAll()
     {
-        if (_known.Any(a => a.Pids.Length > 0) && MessageBox.Show(this, "Close all private apps and lock?", Text, MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+        if (_known.Any(a => a.Pids.Length > 0) && !Ui.Ask(this, "Lock PrivacyBox?", "All private apps will be closed.", "Lock", enterIsYes: true)) return;
         await SendAsync(new Request("lock"), "");
     }
 
@@ -313,28 +406,44 @@ internal sealed class MainForm : Form
         var reply = await Task.Run(() => ServiceClient.Send(request));
         _busy = false;
         UseWaitCursor = false;
-        if (reply.Status == "ERROR" && tellError) MessageBox.Show(this, reply.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        else if (reply.Status == "OK" && done.Length > 0) MessageBox.Show(this, string.Format(done, reply.Message), Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        if (reply.Status == "ERROR" && tellError) Ui.Tell(this, reply.Message, warning: true);
+        else if (reply.Status == "OK" && done.Length > 0) Ui.Tell(this, string.Format(done, reply.Message));
         RefreshList();
         return reply;
     }
 
     private async void Check()
     {
+        if (_busy) return;
         _busy = true;
         UpdateButtons();
         _status.Text = "Checking...";
         var lines = await Task.Run(SelfCheck.Run);
         _busy = false;
         RefreshList();
-        using var form = new Form { Text = "Self-check", ClientSize = new Size(720, 380), StartPosition = FormStartPosition.CenterParent, Font = Font, BackColor = Color.White, MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false };
-        var list = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = new Padding(16) };
+        using var form = new Form { Text = "Self-check", ClientSize = new Size(640, 400), MinimumSize = new Size(480, 300), StartPosition = FormStartPosition.CenterParent, Font = Font, Icon = Icon, BackColor = Ui.Page, MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false };
+        using var marks = new ImageList { ImageSize = LogicalToDeviceUnits(new Size(16, 16)), ColorDepth = ColorDepth.Depth32Bit };
+        var list = Ui.List();
+        list.SmallImageList = marks;
+        list.ShowItemToolTips = true;
+        list.Columns.Add("Result", 100);
+        list.Columns.Add("Check", 400);
         foreach (var line in lines)
         {
-            var (mark, color) = line.Result switch { CheckResult.Pass => ("✔", Color.SeaGreen), CheckResult.Fail => ("✘", Color.Firebrick), _ => ("•", Color.DimGray) };
-            list.Controls.Add(new Label { Text = $"{mark}  {line.Text}", ForeColor = color, AutoSize = true, MaximumSize = new Size(660, 0), Margin = new Padding(0, 0, 0, 8), UseMnemonic = false });
+            var (name, glyph, color) = line.Result switch { CheckResult.Pass => ("Passed", Ui.Pass, Ui.Good), CheckResult.Fail => ("Failed", Ui.Fail, Ui.Bad), _ => ("Not tested", Ui.Unknown, Ui.Muted) };
+            if (!marks.Images.ContainsKey(name)) marks.Images.Add(name, Ui.Glyph(glyph, marks.ImageSize.Width, color));
+            list.Items.Add(new ListViewItem([name, line.Text], name) { ForeColor = line.Result == CheckResult.Fail ? Ui.Bad : SystemColors.WindowText, ToolTipText = line.Text });
         }
-        form.Controls.Add(list);
+        var failed = lines.Count(l => l.Result == CheckResult.Fail);
+        var summary = new Label { Dock = DockStyle.Top, Height = LogicalToDeviceUnits(40), Padding = new Padding(12, 0, 0, 0), TextAlign = ContentAlignment.MiddleLeft, Font = new Font("Segoe UI Semibold", 10), ForeColor = failed > 0 ? Ui.Bad : Ui.Accent,
+            Text = failed == 0 ? "No problems found" : failed == 1 ? "1 problem found" : $"{failed} problems found" };
+        var close = Ui.Button("Close");
+        close.DialogResult = DialogResult.Cancel;
+        form.CancelButton = close;
+        var body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(8, 0, 0, 0) };
+        body.Controls.Add(list);
+        form.Controls.AddRange([body, summary, Ui.Footer(close)]);
+        form.Load += (_, _) => Ui.FitColumns(list, scale: true);
         form.ShowDialog(this);
     }
 
@@ -342,7 +451,7 @@ internal sealed class MainForm : Form
     {
         if (_known.Any(a => a.Pids.Length > 0))
         {
-            if (MessageBox.Show(this, "Updating closes all private apps. Continue?", Text, MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            if (!Ui.Ask(this, "Update PrivacyBox?", "All private apps will be closed.", "Update")) return;
             await SendAsync(new Request("lock"), "");
         }
         _busy = true;
@@ -354,7 +463,7 @@ internal sealed class MainForm : Form
         if (done && !string.Equals(installed, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase))
         {
             // From here on the protected copy is the one to use, not the file this was installed from.
-            MessageBox.Show(this, "From now on, open PrivacyBox with the shortcut on the desktop.", Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            Ui.Tell(this, "From now on, open PrivacyBox with the shortcut on the desktop.");
             _quit = true;
             Close();
             return;
@@ -368,15 +477,21 @@ internal sealed class MainForm : Form
         _trayMenu.Items.Add("Open PrivacyBox window", null, (_, _) => BringBack());
         if (_newAlerts > 0) _trayMenu.Items.Add($"Alerts ({_newAlerts})...", null, (_, _) => ShowAlerts());
         _trayMenu.Items.Add(new ToolStripSeparator());
-        if (_installed && !_unlocked) _trayMenu.Items.Add(!_hasVault ? "Create vault" : _paused ? "Resume" : "Unlock", null, (_, _) => Send(new Request("unlock")));
+        if (_installed && !_unlocked) _trayMenu.Items.Add(UnlockText, null, (_, _) => Unlock());
         if (_unlocked)
         {
             foreach (var app in _known) _trayMenu.Items.Add("Open " + app.Name.Replace("&", "&&"), null, (_, _) => Open(app));
-            _trayMenu.Items.Add("Pause", null, (_, _) => Send(new Request("pause")));
+            _trayMenu.Items.Add("Pause", null, (_, _) => Pause());
         }
-        if (_unlocked || _paused) _trayMenu.Items.Add("Lock now", null, (_, _) => LockAll());
+        if (_unlocked || _paused) _trayMenu.Items.Add("Lock", null, (_, _) => LockAll());
         _trayMenu.Items.Add(new ToolStripSeparator());
-        _trayMenu.Items.Add("Exit", null, (_, _) => { _quit = true; Close(); });
+        _trayMenu.Items.Add("Exit", null, (_, _) => Exit());
+    }
+
+    protected override void OnLoad(EventArgs e)
+    {
+        base.OnLoad(e);
+        Ui.FitColumns(_apps, scale: true);
     }
 
     protected override void Dispose(bool disposing)
@@ -385,8 +500,7 @@ internal sealed class MainForm : Form
         {
             _tray.Dispose();
             _trayMenu.Dispose();
-            _filesMenu.Dispose();
-            _settingsMenu.Dispose();
+            _listMenu.Dispose();
             _refresh.Dispose();
             _icons.Dispose();
         }

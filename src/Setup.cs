@@ -199,7 +199,7 @@ internal static class Setup
         if (Say("Private apps now keep their data in an encrypted vault.\n\nThe old data in PrivacyBox is not encrypted and cannot be moved. Delete it for good? You will have to sign in to the private apps again.\n\nApps and data outside PrivacyBox are not touched.",
             MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
         {
-            Say("Nothing was deleted. PrivacyBox stays off until you run Update / repair again.", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            Say("Nothing was deleted. PrivacyBox stays off until you run Tools > Update or repair again.", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return false;
         }
         Sandbox.Run("Start.exe", $"/box:{AppLauncher.Box}", "/silent", "/terminate");
@@ -228,6 +228,7 @@ internal static class Setup
         (string, string, string)[] wanted =
         [
             (AppLauncher.Box, "Enabled", "y"), (AppLauncher.Box, "ConfigLevel", "10"), (AppLauncher.Box, "CoverBoxedWindows", "y"),
+            (AppLauncher.Box, "BorderColor", "#00ffff,off,6"), // no coloured frame around private apps
             (AppLauncher.Box, "FileRootPath", @"\??\" + DataFolder + @"\%SANDBOX%"), ("GlobalSettings", "EditAdminOnly", "y"),
         ];
         var password = CurrentSandboxPassword();
@@ -251,7 +252,7 @@ internal static class Setup
         if (string.IsNullOrEmpty(Sandbox.Get("GlobalSettings", "EditPassword"))) return null;
         if (SandboxPassword.Load() is { } own && SandboxPassword.Matches(own)) return own;
         Log("asks for the Sandboxie password");
-        using var form = new Form { Text = "PrivacyBox", TopMost = true, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterScreen, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Font = new Font("Segoe UI", 10) };
+        using var form = new Form { Text = "PrivacyBox", Icon = Ui.AppIcon, TopMost = true, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterScreen, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Font = new Font("Segoe UI", 10) };
         var rows = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Padding = new Padding(16) };
         Label Line(string text) => new() { Text = text, AutoSize = true, MaximumSize = new Size(420, 0), Margin = new Padding(0, 0, 0, 8) };
         var box = new TextBox { UseSystemPasswordChar = true, Width = 420, MaxLength = 64 };

@@ -108,28 +108,36 @@ internal static class PasswordPrompt
         using var form = new Form
         {
             Text = "PrivacyBox", FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
-            StartPosition = FormStartPosition.CenterScreen, AutoScaleMode = AutoScaleMode.Dpi, Font = new Font("Segoe UI", 10),
-            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            StartPosition = FormStartPosition.CenterScreen, AutoScaleMode = AutoScaleMode.Dpi, Font = new Font("Segoe UI", 9),
+            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, BackColor = Ui.Page, Icon = Ui.AppIcon,
         };
-        var rows = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Padding = new Padding(16) };
-        Label Line(string line, Font? font = null) => new() { Text = line, AutoSize = true, MaximumSize = new Size(460, 0), Margin = new Padding(0, 0, 0, 8), UseMnemonic = false, UseCompatibleTextRendering = true, Font = font };
+        var rows = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Margin = Padding.Empty };
+        Label Line(string line, Font? font = null, Color? color = null) => new() { Text = line, ForeColor = color ?? SystemColors.WindowText, AutoSize = true, MaximumSize = new Size(460, 0), Margin = new Padding(0, 0, 0, 8), UseMnemonic = false, UseCompatibleTextRendering = true, Font = font };
         TextBox Field() => new() { UseSystemPasswordChar = true, Width = 460, MaxLength = 127, Margin = new Padding(0, 0, 0, 10) };
-        rows.Controls.Add(Line(text.Title, new Font("Segoe UI Semibold", 13)));
-        foreach (var detail in text.Details) rows.Controls.Add(Line(detail, text.Kind == PromptKind.Show && detail == text.Details[1] ? new Font("Consolas", 12, FontStyle.Bold) : null));
+        rows.Controls.Add(Line(text.Title, new Font("Segoe UI", 12), Ui.Accent));
+        foreach (var detail in text.Details) rows.Controls.Add(Line(detail, text.Kind == PromptKind.Show && detail == text.Details[1] ? new Font("Consolas", 10.5f, FontStyle.Bold) : null));
         var box = Field();
         TextBox next = Field(), again = Field();
         var choosesNew = text.Kind is PromptKind.New or PromptKind.Change;
         if (text.Kind is PromptKind.Password or PromptKind.Change) rows.Controls.AddRange([Line(choosesNew ? "Current password:" : "PrivacyBox password:"), box]);
         if (choosesNew) rows.Controls.AddRange([Line("New password (at least 8 characters):"), next, Line("Type the new password again:"), again]);
         var problem = Line("");
-        problem.ForeColor = Color.Firebrick;
-        var ok = new Button { Text = text.Button, AutoSize = true, MinimumSize = new Size(90, 32) };
-        var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true, MinimumSize = new Size(90, 32) };
-        var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.LeftToRight, Margin = Padding.Empty };
-        buttons.Controls.Add(ok);
-        if (text.Kind != PromptKind.Show) buttons.Controls.Add(cancel);
-        rows.Controls.AddRange([problem, buttons]);
-        form.Controls.Add(rows);
+        problem.ForeColor = Ui.Bad;
+        rows.Controls.Add(problem);
+        var ok = Ui.Button(text.Button);
+        var cancel = Ui.Button("Cancel");
+        cancel.DialogResult = DialogResult.Cancel;
+        var buttons = text.Kind == PromptKind.Show ? Ui.Footer(ok) : Ui.Footer(ok, cancel);
+        buttons.Dock = DockStyle.Fill;
+        buttons.Margin = Padding.Empty;
+        using var large = new Icon(Ui.AppIcon, form.LogicalToDeviceUnits(32), form.LogicalToDeviceUnits(32));
+        var body = new TableLayoutPanel { AutoSize = true, ColumnCount = 2, Padding = new Padding(16, 16, 20, 8), Margin = Padding.Empty };
+        body.Controls.Add(new PictureBox { Image = large.ToBitmap(), SizeMode = PictureBoxSizeMode.AutoSize, Margin = new Padding(0, 0, 14, 0) });
+        body.Controls.Add(rows);
+        var window = new TableLayoutPanel { AutoSize = true, ColumnCount = 1, Margin = Padding.Empty };
+        window.Controls.Add(body);
+        window.Controls.Add(buttons);
+        form.Controls.Add(window);
         ok.Click += (_, _) =>
         {
             problem.Text = !choosesNew ? "" : next.TextLength < 8 ? "The new password must have at least 8 characters." : next.Text != again.Text ? "The two new passwords do not match." : "";
